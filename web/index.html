@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Simulateur de halle</title>
+<style>
+  body { margin: 0; padding: 18px 20px; background: #1c1c1c; color: #e8e8e8; font: 14px Arial, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 4px 0 10px; color: #b0b0b0; }
+  canvas { display: block; background: #f4f4f4; border: 1px solid #555; }
+  #plan { cursor: crosshair; }
+  .barre { display: flex; gap: 10px 22px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
+  .barre b { color: #fff; font-size: 16px; }
+  button, select { background: #333; color: #eee; border: 1px solid #666; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button.action { background: #7a4a00; border-color: #f0a000; }
+  button:disabled { opacity: 0.4; cursor: default; }
+  table { border-collapse: collapse; margin-top: 8px; width: 1200px; }
+  th, td { text-align: left; padding: 3px 10px; border-bottom: 1px solid #3a3a3a; }
+  th { color: #b0b0b0; font-weight: normal; }
+  h2 { font-size: 15px; margin: 18px 0 0; }
+</style>
+</head>
+<body>
+<h1>Simulateur de halle : un pont, un train, des bobines</h1>
+<p id="consigne">Chargement...</p>
+<div class="barre">
+  <button class="action" id="train">Train plein arrive</button>
+  <button class="action" id="decharger">Décharger</button>
+  <button class="action" id="charger">Charger</button>
+  <label>Vitesse <select id="vitesse"><option value="5">x 5</option><option value="10">x 10</option><option value="20" selected>x 20</option><option value="60">x 60</option></select></label>
+  <button id="vider">Tout vider</button>
+</div>
+<canvas id="plan" width="1200" height="400"></canvas>
+<div class="barre">
+  <span>En halle : <b id="halle">-</b></span>
+  <span>Sur le train : <b id="surtrain">-</b></span>
+  <span>Mouvement : <b id="mouvement">-</b></span>
+  <span>Hauteur du crochet : <b id="hauteur">-</b></span>
+  <span>Temps : <b id="temps">-</b></span>
+</div>
+<div class="barre"><span>Vue de travée : <b id="nomrangee">-</b></span>
+  <label>Rangée <select id="rangee"><option value="auto" selected>suit le pont</option><option value="0">1</option><option value="1">2</option><option value="2">3</option><option value="3">4</option><option value="4">5</option><option value="5">la voie</option></select></label></div>
+<canvas id="travee" width="1200" height="210"></canvas>
+<p style="margin-top:10px">Hauteur du crochet pendant le mouvement :</p>
+<canvas id="profil" width="1200" height="110"></canvas>
+<p>Bobines : <span style="color:#7fd0a0">&#9679; petite (1 m)</span> &nbsp; <span style="color:#4f86d6">&#9679; moyenne (1,5 m)</span> &nbsp; <span style="color:#b0507a">&#9679; grosse (2 m)</span>. Une bobine ne se pose jamais sur une plus petite qu'elle.</p>
+<h2>Historique (<span id="total">0</span> mouvements, les plus récents en premier)</h2>
+<table>
+  <thead><tr><th>Heure</th><th>Opération</th><th>Bobine</th><th>Taille</th><th>De</th><th>Vers</th><th>Durée</th></tr></thead>
+  <tbody id="historique"></tbody>
+</table>
+<script>
+const plan = document.getElementById('plan');
+const profil = document.getElementById('profil');
+const ctx = plan.getContext('2d');
+const pctx = profil.getContext('2d');
+const travee = document.getElementById('travee');
+const tctx = travee.getContext('2d');
+const el = (id) => document.getElementById(id);
+const texte = (id, valeur) => { el(id).textContent = valeur; };
+const lire = async (adresse) => (await fetch(adresse)).json();
+
+let plan0 = null;      // géométrie fixe, /api/layout
+let etat = null;       // ce que la page montre : { train, wagons, slots }
+let file = [];         // mouvements à animer
+let courant = null;    // mouvement en cours
+let rang = 0, nombre = 0;
+let debut = 0;
+let portee = null;     // bobine sous le crochet
+let depart = null;     // premier clic d'un trajet à vide
+let choix = null;      // bobine sélectionnée à la main : { kind, index }
+let echelle = 10;
+let occupe = false;
+
+const copie = (objet) => JSON.parse(JSON.stringify(objet));
+
+// Taille d'une bobine : 1 petite, 2 moyenne, 3 grosse.
+const tailleDe = (numero) => (etat.sizes && etat.sizes[numero]) || 2;
+const hauteurDe = (numero) => plan0.coilHeights[tailleDe(numero) - 1];
+
+// Hauteur de ce qui se trouve en (x, y), d'après l'état affiché.
+function hauteurEn(x, y) {
+  const demi = plan0.coilSize / 2;
+  for (let s = 0; s < plan0.slots.length; s++) {
+    const [sx, sy] = plan0.slots[s];
+    if (Math.abs(x - sx) <= demi && Math.abs(y - sy) <= demi) return etat.slots[s].reduce((somme, b) => somme + hauteurDe(b), 0);
+  }
+  if (!etat.train) return 0;
+  for (let w = 0; w < plan0.wagons.length; w++) {
+    const [wx, wy] = plan0.wagons[w];
+    if (etat.wagons[w] && Math.abs(x - wx) <= demi && Math.abs(y - wy) <= demi) return plan0.wagonHeight + hauteurDe(etat.wagons[w]);
+    if (Math.abs(x - wx) <= plan0.wagonLength / 2 && Math.abs(y - wy) <= plan0.wagonWidth / 2) return plan0.wagonHeight;
+  }
+  return 0;
+}
+
+// La place (emplacement ou wagon) qui se trouve sous le point cliqué.
+function lieuEn(x, y) {
+  const demi = plan0.coilSize * 0.75;
+  for (let s = 0; s < plan0.slots.length; s++) {
+    if (Math.abs(x - plan0.slots[s][0]) <= demi && Math.abs(y - plan0.slots[s][1]) <= demi) return { kind: 'slot', index: s + 1 };
+  }
+  if (etat.train) {
+    for (let w = 0; w < plan0.wagons.length; w++) {
+      if (Math.abs(x - plan0.wagons[w][0]) <= plan0.wagonLength / 2 && Math.abs(y - plan0.wagons[w][1]) <= plan0.wagonWidth / 2) return { kind: 'wagon', index: w + 1 };
+    }
+  }
+  return null;
+}
+
+const centreDe = (lieu) => (lieu.kind === 'slot' ? plan0.slots[lieu.index - 1] : plan0.wagons[lieu.index - 1]);
+const bobineDe = (lieu) => (lieu.kind === 'slot' ? etat.slots[lieu.index - 1].slice(-1)[0] || 0 : etat.wagons[lieu.index - 1]);
+
+function bobine(c, x, y, numero, niveau, etiquette = true, reduction = 1) {
+  const taille = tailleDe(numero);
+  const r = plan0.coilDiameters[taille - 1] / 2 * echelle * reduction;
+  const teintes = ['#7fd0a0', '#4f86d6', '#b0507a'];   // petite, moyenne, grosse
+  c.fillStyle = teintes[taille - 1];
+  c.beginPath(); c.arc(x * echelle, y * echelle, r, 0, 2 * Math.PI); c.fill();
+  c.strokeStyle = '#123'; c.lineWidth = 1; c.stroke();
+  c.fillStyle = '#fff';
+  c.beginPath(); c.arc(x * echelle, y * echelle, r / 3, 0, 2 * Math.PI); c.fill();
+  if (!etiquette) return;
+  c.fillStyle = '#000'; c.font = '11px Arial'; c.textAlign = 'center';
+  c.fillText(numero, x * echelle, y * echelle + plan0.coilSize / 2 * echelle + 12);
+}
+
+function positionA(t) {
+  const p = courant.points;
+  if (t <= 0) return p[0];
+  if (t >= courant.time) return p[p.length - 1].slice(0, 3).concat(courant.time);
+  let a = 0, b = p.length - 1;
+  while (b - a > 1) { const m = (a + b) >> 1; if (p[m][3] <= t) a = m; else b = m; }
+  const k = (t - p[a][3]) / (p[b][3] - p[a][3] || 1);
+  return [0, 1, 2].map((n) => p[a][n] + k * (p[b][n] - p[a][n])).concat(t);
+}
+
+function dessinerPlan(crochet) {
+  ctx.fillStyle = '#f4f4f4';
+  ctx.fillRect(0, 0, plan.width, plan.height);
+  // La voie.
+  const wy = plan0.wagons[0][1];
+  ctx.fillStyle = '#d9d2c4';
+  ctx.fillRect(0, (wy - 2.4) * echelle, plan.width, 4.8 * echelle);
+  ctx.strokeStyle = '#7a6a50'; ctx.lineWidth = 2;
+  for (const d of [-1, 1]) { ctx.beginPath(); ctx.moveTo(0, (wy + d) * echelle); ctx.lineTo(plan.width, (wy + d) * echelle); ctx.stroke(); }
+  // Les emplacements.
+  const cote = plan0.coilSize * 1.6 * echelle;
+  plan0.slots.forEach(([x, y], s) => {
+    ctx.strokeStyle = '#bbb'; ctx.lineWidth = 1;
+    ctx.strokeRect(x * echelle - cote / 2, y * echelle - cote / 2, cote, cote);
+    const pile = etat.slots[s];
+    if (pile.length) {
+      // Toute la pile, du bas vers le haut, bien centrée comme dans la réalité.
+      // Chaque niveau est dessiné un peu plus petit que celui du dessous, pour qu'on voie les anneaux
+      // même quand deux bobines ont la même taille. La couleur dit la vraie taille.
+      pile.forEach((b, n) => bobine(ctx, x, y, b, n + 1, false, 1 - 0.14 * n));
+      ctx.fillStyle = '#000'; ctx.font = '11px Arial'; ctx.textAlign = 'center';
+      ctx.fillText(pile[pile.length - 1], x * echelle, y * echelle + plan0.coilSize / 2 * echelle + 12);
+      if (pile.length > 1) { ctx.fillStyle = '#c00'; ctx.font = 'bold 12px Arial'; ctx.fillText('x' + pile.length, x * echelle + cote / 2 + 8, y * echelle - cote / 2 + 10); }
+    }
+  });
+  // Le train.
+  if (etat.train) {
+    plan0.wagons.forEach(([x, y], w) => {
+      ctx.fillStyle = '#6b5a45';
+      ctx.fillRect((x - plan0.wagonLength / 2) * echelle, (y - plan0.wagonWidth / 2) * echelle, plan0.wagonLength * echelle, plan0.wagonWidth * echelle);
+      if (etat.wagons[w]) bobine(ctx, x, y, etat.wagons[w], 1);
+    });
+  }
+  if (courant) {
+    ctx.strokeStyle = 'rgba(212,32,32,0.7)'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    courant.points.forEach((p, n) => (n ? ctx.lineTo(p[0] * echelle, p[1] * echelle) : ctx.moveTo(p[0] * echelle, p[1] * echelle)));
+    ctx.stroke();
+  }
+  if (choix) {
+    const [x, y] = centreDe(choix);
+    ctx.strokeStyle = '#e0188c'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(x * echelle, y * echelle, plan0.coilSize * echelle * 0.8, 0, 2 * Math.PI); ctx.stroke();
+  }
+  if (depart) { ctx.fillStyle = '#2e9e3f'; ctx.beginPath(); ctx.arc(depart.x * echelle, depart.y * echelle, 7, 0, 2 * Math.PI); ctx.fill(); }
+  if (crochet) {
+    const x = crochet[0] * echelle, y = crochet[1] * echelle;
+    ctx.fillStyle = 'rgba(240,160,0,0.5)';
+    ctx.fillRect(x - 8, 0, 16, plan.height);
+    ctx.strokeStyle = '#a06800'; ctx.lineWidth = 1; ctx.strokeRect(x - 8, 0, 16, plan.height);
+    if (portee) bobine(ctx, crochet[0], crochet[1], portee, 1);
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 3; ctx.strokeRect(x - 14, y - 14, 28, 28);
+    ctx.strokeStyle = '#f0a000'; ctx.lineWidth = 2; ctx.strokeRect(x - 14, y - 14, 28, 28);
+  }
+  dessinerTravee(crochet);
+}
+
+// Vue de travée : une rangée vue de côté, alignée sur le plan. Les piles en élévation, le pont au-dessus.
+const RANGEES = () => [...new Set(plan0.slots.map((p) => p[1]))];
+function dessinerTravee(crochet) {
+  const haut = travee.height - 22;
+  const Z = (z) => haut - (haut - 14) * z / plan0.top;
+  tctx.fillStyle = '#f4f4f4';
+  tctx.fillRect(0, 0, travee.width, travee.height);
+  const pont = crochet || [etat.crane.x, etat.crane.y, null];
+  const voie = plan0.wagons[0][1];
+  const lignes = RANGEES().concat(voie);
+  let y0 = el('rangee').value === 'auto'
+    ? lignes.reduce((a, b) => (Math.abs(b - pont[1]) < Math.abs(a - pont[1]) ? b : a))
+    : lignes[Number(el('rangee').value)];
+  texte('nomrangee', y0 === voie ? 'la voie' : 'rangée ' + (RANGEES().indexOf(y0) + 1));
+  const teintes = ['#7fd0a0', '#4f86d6', '#b0507a'];
+  const rectangle = (x, bas, numero) => {
+    const t = tailleDe(numero), l = plan0.coilDiameters[t - 1] * echelle, h = hauteurDe(numero);
+    tctx.fillStyle = teintes[t - 1];
+    tctx.fillRect(x * echelle - l / 2, Z(bas + h), l, Z(bas) - Z(bas + h));
+    tctx.strokeStyle = '#123'; tctx.lineWidth = 1;
+    tctx.strokeRect(x * echelle - l / 2, Z(bas + h), l, Z(bas) - Z(bas + h));
+    tctx.fillStyle = '#fff'; tctx.font = '10px Arial'; tctx.textAlign = 'center';
+    tctx.fillText(numero, x * echelle, (Z(bas) + Z(bas + h)) / 2 + 3);
+    return bas + h;
+  };
+  // Le sol, et une graduation tous les 3 m.
+  tctx.strokeStyle = '#ddd'; tctx.fillStyle = '#888'; tctx.font = '10px Arial'; tctx.textAlign = 'left';
+  for (let z = 3; z <= plan0.top; z += 3) { tctx.beginPath(); tctx.moveTo(0, Z(z)); tctx.lineTo(travee.width, Z(z)); tctx.stroke(); tctx.fillText(z + ' m', 3, Z(z) - 2); }
+  tctx.strokeStyle = '#444'; tctx.lineWidth = 2;
+  tctx.beginPath(); tctx.moveTo(0, Z(0)); tctx.lineTo(travee.width, Z(0)); tctx.stroke();
+  if (y0 === voie) {
+    if (etat.train) plan0.wagons.forEach(([x], w) => {
+      tctx.fillStyle = '#6b5a45';
+      tctx.fillRect((x - plan0.wagonLength / 2) * echelle, Z(plan0.wagonHeight), plan0.wagonLength * echelle, Z(0) - Z(plan0.wagonHeight));
+      if (etat.wagons[w]) rectangle(x, plan0.wagonHeight, etat.wagons[w]);
+    });
+  } else {
+    plan0.slots.forEach(([x, y], s) => {
+      if (y !== y0) return;
+      tctx.fillStyle = '#888'; tctx.font = '10px Arial'; tctx.textAlign = 'center';
+      tctx.fillText(s + 1, x * echelle, haut + 14);
+      let bas = 0;
+      etat.slots[s].forEach((b) => { bas = rectangle(x, bas, b); });
+    });
+  }
+  // Le pont : la poutre en haut, le chariot, le câble, le crochet et sa charge.
+  const dansLaTravee = Math.abs(pont[1] - y0) < 1.6;
+  tctx.globalAlpha = dansLaTravee ? 1 : 0.3;
+  tctx.fillStyle = '#f0a000';
+  tctx.fillRect(pont[0] * echelle - 16, 2, 32, 9);
+  if (pont[2] !== null) {
+    tctx.strokeStyle = '#333'; tctx.lineWidth = 1;
+    tctx.beginPath(); tctx.moveTo(pont[0] * echelle, 11); tctx.lineTo(pont[0] * echelle, Z(pont[2])); tctx.stroke();
+    if (portee) rectangle(pont[0], pont[2] - hauteurDe(portee), portee);
+    tctx.fillStyle = '#000';
+    tctx.fillRect(pont[0] * echelle - 5, Z(pont[2]) - 3, 10, 5);
+  }
+  tctx.globalAlpha = 1;
+}
+
+function dessinerProfil(crochet) {
+  pctx.fillStyle = '#f4f4f4';
+  pctx.fillRect(0, 0, profil.width, profil.height);
+  if (!courant) return;
+  const X = (t) => 10 + (profil.width - 20) * t / courant.time;
+  const Y = (z) => profil.height - 10 - (profil.height - 20) * z / plan0.top;
+  const p = courant.points;
+  pctx.fillStyle = '#9a9a9a';
+  for (let n = 0; n < p.length - 1; n++) {
+    const h = hauteurEn(p[n][0], p[n][1]);
+    if (h > 0) pctx.fillRect(X(p[n][3]), Y(h), Math.max(1, X(p[n + 1][3]) - X(p[n][3]) + 0.5), Y(0) - Y(h));
+  }
+  pctx.strokeStyle = '#444'; pctx.lineWidth = 1;
+  pctx.beginPath(); pctx.moveTo(X(0), Y(0)); pctx.lineTo(X(courant.time), Y(0)); pctx.stroke();
+  if (courant.pickTime > 0) { pctx.strokeStyle = '#2a5fd0'; pctx.setLineDash([4, 4]); pctx.beginPath(); pctx.moveTo(X(courant.pickTime), 5); pctx.lineTo(X(courant.pickTime), profil.height - 5); pctx.stroke(); pctx.setLineDash([]); }
+  pctx.strokeStyle = '#d42020'; pctx.lineWidth = 2;
+  pctx.beginPath();
+  p.forEach((q, n) => (n ? pctx.lineTo(X(q[3]), Y(q[2])) : pctx.moveTo(X(q[3]), Y(q[2]))));
+  pctx.stroke();
+  if (crochet) { pctx.fillStyle = '#f0a000'; pctx.strokeStyle = '#000'; pctx.beginPath(); pctx.arc(X(crochet[3]), Y(crochet[2]), 6, 0, 2 * Math.PI); pctx.fill(); pctx.stroke(); }
+}
+
+function compteurs() {
+  texte('halle', etat.slots.reduce((somme, pile) => somme + pile.length, 0) + ' bobines');
+  texte('surtrain', etat.train ? etat.wagons.filter((b) => b).length + ' bobines' : 'pas de train');
+}
+
+// La prise : la bobine quitte sa place et passe sous le crochet.
+function prendre(m) {
+  if (!m.coil) return;
+  if (m.fromKind === 'wagon') etat.wagons[m.from - 1] = 0; else etat.slots[m.from - 1].pop();
+  portee = m.coil;
+}
+
+function poser(m) {
+  if (!m.coil) return;
+  if (m.toKind === 'wagon') etat.wagons[m.to - 1] = m.coil; else etat.slots[m.to - 1].push(m.coil);
+  portee = null;
+}
+
+function suivant(maintenant) {
+  courant = file.shift() || null;
+  if (!courant) { fin(); return; }
+  rang += 1;
+  debut = maintenant;
+  courant.pris = false;
+  texte('mouvement', courant.coil ? `${rang} / ${nombre}, bobine ${courant.coil}` : 'à vide');
+  requestAnimationFrame(image);
+}
+
+function image(maintenant) {
+  if (!courant) return;
+  const t = Math.min(courant.time, (maintenant - debut) / 1000 * Number(el('vitesse').value));
+  if (!courant.pris && t >= courant.pickTime) { prendre(courant); courant.pris = true; }
+  const crochet = positionA(t);
+  dessinerPlan(crochet);
+  dessinerProfil(crochet);
+  compteurs();
+  texte('hauteur', crochet[2].toFixed(1) + ' m');
+  texte('temps', t.toFixed(0) + ' s / ' + courant.time.toFixed(0) + ' s');
+  if (t < courant.time) { requestAnimationFrame(image); return; }
+  poser(courant);
+  suivant(maintenant);
+}
+
+async function fin() {
+  // On se recale sur l'état du serveur, qui fait foi.
+  etat = (await lire('/api/state')).state;
+  occuper(false);
+  dessinerPlan(null);
+  compteurs();
+  await historique();
+  texte('consigne', 'Terminé. Clique une bobine puis sa destination, ou utilise les boutons.');
+}
+
+function occuper(oui) {
+  occupe = oui;
+  for (const id of ['train', 'decharger', 'charger', 'vider']) el(id).disabled = oui;
+}
+
+function animer(mouvements) {
+  file = mouvements;
+  rang = 0;
+  nombre = mouvements.length;
+  occuper(true);
+  suivant(performance.now());
+}
+
+async function operation(route, attente) {
+  if (occupe) return;
+  occuper(true);
+  texte('consigne', attente);
+  const reponse = await lire(route);
+  if (!reponse.ok) {
+    if (reponse.state) etat = reponse.state;
+    occuper(false);
+    dessinerPlan(null); compteurs();
+    texte('consigne', reponse.reason);
+    return;
+  }
+  if (!reponse.moves) { etat = reponse.state; occuper(false); courant = null; dessinerPlan(null); dessinerProfil(null); compteurs(); await historique(); texte('consigne', 'Fait.'); return; }
+  etat = copie(reponse.before);
+  if (route === '/api/load') { etat.train = true; if (reponse.before.wagons.every((b) => b) || !reponse.before.train) etat.wagons = etat.wagons.map(() => 0); }
+  texte('consigne', `${reponse.moves.length} mouvements calculés par le Fortran. Le pont travaille...`);
+  animer(reponse.moves);
+}
+
+async function historique() {
+  const reponse = await lire('/api/history');
+  texte('total', reponse.total);
+  el('historique').innerHTML = reponse.lines.slice(0, 20).map((l) =>
+    `<tr><td>${new Date(l.date).toLocaleTimeString('fr-FR')}</td><td>${l.operation}</td><td>${l.coil}</td><td>${l.size || ''}</td><td>${l.from}</td><td>${l.to}</td><td>${l.seconds} s</td></tr>`).join('');
+}
+
+el('rangee').addEventListener('change', () => { if (!courant || occupe === false) dessinerPlan(null); });
+el('train').addEventListener('click', () => operation('/api/train', 'Le train arrive...'));
+el('decharger').addEventListener('click', () => operation('/api/unload', 'Calcul du déchargement...'));
+el('charger').addEventListener('click', () => operation('/api/load', 'Calcul du chargement...'));
+el('vider').addEventListener('click', () => { if (confirm('Vider la halle et effacer l\'historique ?')) operation('/api/reset', 'Remise à zéro...'); });
+
+// Les clics dans la halle.
+// Sur une bobine : on la choisit, et le clic suivant dit où la poser.
+// Ailleurs : deux clics font un trajet du pont à vide.
+plan.addEventListener('click', async (evenement) => {
+  if (occupe || !plan0) return;
+  const cadre = plan.getBoundingClientRect();
+  const point = { x: (evenement.clientX - cadre.left) * plan.width / cadre.width / echelle, y: (evenement.clientY - cadre.top) * plan.height / cadre.height / echelle };
+  const lieu = lieuEn(point.x, point.y);
+
+  if (choix) {
+    const source = choix;
+    choix = null;
+    if (!lieu || (lieu.kind === source.kind && lieu.index === source.index)) {
+      dessinerPlan(null);
+      texte('consigne', 'Choix annulé.');
+      return;
+    }
+    operation(`/api/move?fromKind=${source.kind}&from=${source.index}&toKind=${lieu.kind}&to=${lieu.index}`, 'Calcul du mouvement...');
+    return;
+  }
+
+  if (!depart && lieu && bobineDe(lieu)) {
+    choix = lieu;
+    courant = null;
+    dessinerPlan(null);
+    texte('consigne', `Bobine ${bobineDe(lieu)} choisie. Clique l'emplacement ou le wagon où la poser. Un clic ailleurs annule.`);
+    return;
+  }
+
+  if (!depart) { depart = point; courant = null; dessinerPlan(null); texte('consigne', 'Départ posé. Clique l\'arrivée.'); return; }
+  const reponse = await lire(`/api/path?x1=${depart.x}&y1=${depart.y}&x2=${point.x}&y2=${point.y}`);
+  depart = null;
+  if (!reponse.ok) { texte('consigne', reponse.reason); dessinerPlan(null); return; }
+  animer(reponse.moves);
+});
+
+(async () => {
+  try {
+    plan0 = await lire('/api/layout');
+    etat = (await lire('/api/state')).state;
+    echelle = plan.width / plan0.length;
+    plan.height = Math.round(plan0.width * echelle);
+    dessinerPlan(null);
+    dessinerProfil(null);
+    compteurs();
+    await historique();
+    texte('consigne', 'Fais arriver un train plein, puis décharge-le. Ou clique une bobine, puis l\'endroit où la poser.');
+  } catch {
+    texte('consigne', 'Le serveur ne répond pas.');
+  }
+})();
+</script>
+</body>
+</html>
