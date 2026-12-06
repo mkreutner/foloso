@@ -80,7 +80,7 @@ contains
       do k = 1, size(hall_kinds)
         do i = 1, count_of(hall_kinds(k))
           if (len(st%put_refusal(trim(hall_kinds(k)), i, st%wagon(w))) > 0) cycle
-          extra = zone_size(zone_of(trim(hall_kinds(k)), i)) - size_of(st%wagon(w))
+          extra = zones(zone_of(trim(hall_kinds(k)), i))%size - size_of(st%wagon(w))
           rank = 2*extra + k
           call place_xy(trim(hall_kinds(k)), i, x, y)
           cost = max(abs(x - wagon_x(w))/speed(1), abs(y - wagon_y())/speed(2))
@@ -275,9 +275,11 @@ contains
   end subroutine print_points
 
   ! La géométrie fixe, pour que le serveur et la page connaissent la halle.
-  !   zones   : taille, début, fin et pas de chaque zone
+  !   zones   : nom, taille, début et fin en X, pas, première rangée en Y, rangées, colonnes
   !   cradles : par berceau, x, y, zone, rangée, colonne
   !   saddles : par creux, x, y, zone, rangée, colonne (entre les berceaux colonne et colonne + 1)
+  !   areas   : les autres zones (cerclage, emballage, vérification, camions)
+  !   doors   : les portes
   subroutine print_layout(h, speed)
     type(hall_t), intent(in) :: h
     real(dp), intent(in) :: speed(3)
@@ -288,11 +290,24 @@ contains
     print '(a)', '"coilWidth":'//num(coil_width)//','
     print '(a)', '"coilDiameters":['//num(coil_diameters(1))//','//num(coil_diameters(2))//','//num(coil_diameters(3))//'],'
     print '(a)', '"wagonHeight":'//num(wagon_height)//',"wagonLength":'//num(wagon_length)//',"wagonWidth":'//num(wagon_width)//','
-    print '(a, i0, a, i0, a)', '"rows":', rows, ',"columns":', columns, ','
+    print '(a)', '"rowPitch":'//num(row_pitch)//','
     print '(a)', '"zones":['
     do n = 1, zone_count
-      print '(a, i0, a)', '{"size":', zone_size(n), ',"start":'//num(zone_start(n))//',"end":' &
-        //num(zone_start(n) + columns*zone_pitch(n))//',"pitch":'//num(zone_pitch(n))//'}'//merge(',', ' ', n < zone_count)
+      print '(a, 3(i0, a))', '{"name":"'//trim(zones(n)%name)//'","size":', zones(n)%size, ',"start":'//num(zones(n)%x) &
+        //',"end":'//num(zones(n)%x + zones(n)%columns*zone_pitch(n))//',"pitch":'//num(zone_pitch(n)) &
+        //',"y":'//num(zones(n)%y)//',"rows":', zones(n)%rows, ',"columns":', zones(n)%columns, &
+        '}'//merge(',', ' ', n < zone_count)
+    end do
+    print '(a)', '],"areas":['
+    do n = 1, size(areas)
+      print '(a)', '{"kind":"'//trim(areas(n)%kind)//'","name":"'//trim(areas(n)%name)//'","x1":'//num(areas(n)%x1) &
+        //',"y1":'//num(areas(n)%y1)//',"x2":'//num(areas(n)%x2)//',"y2":'//num(areas(n)%y2)//'}' &
+        //merge(',', ' ', n < size(areas))
+    end do
+    print '(a)', '],"doors":['
+    do n = 1, size(doors)
+      print '(a)', '{"name":"'//trim(doors(n)%name)//'","x":'//num(doors(n)%x)//',"y":'//num(doors(n)%y) &
+        //',"width":'//num(doors(n)%width)//'}'//merge(',', ' ', n < size(doors))
     end do
     print '(a)', '],"cradles":['
     do n = 1, cradle_count

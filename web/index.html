@@ -39,7 +39,7 @@
   <span>Temps : <b id="temps">-</b></span>
 </div>
 <div class="barre"><span>Vue de travée : <b id="nomrangee">-</b></span>
-  <label>Rangée <select id="rangee"><option value="auto" selected>suit le pont</option><option value="0">1</option><option value="1">2</option><option value="2">3</option><option value="3">4</option><option value="4">5</option><option value="5">la voie</option></select></label></div>
+  <label>Rangée <select id="rangee"><option value="auto" selected>suit le pont</option></select></label></div>
 <canvas id="travee" width="1200" height="160"></canvas>
 <p style="margin-top:10px">Hauteur du crochet pendant le mouvement :</p>
 <canvas id="profil" width="1200" height="110"></canvas>
@@ -79,7 +79,8 @@ const copie = (objet) => JSON.parse(JSON.stringify(objet));
 const tailleDe = (numero) => (etat.sizes && etat.sizes[numero]) || 2;
 const diametreDe = (numero) => plan0.coilDiameters[tailleDe(numero) - 1];
 const TEINTES = ['#7fd0a0', '#4f86d6', '#b0507a'];   // petite, moyenne, grosse
-const NOMS_ZONES = ['', 'P - petites', 'M - moyennes', 'G - grosses'];
+const NOMS_TAILLES = ['', 'petites', 'moyennes', 'grosses'];
+const NOMS_ZONES = { strapping: 'Cerclage', packing: 'Emballage', check: 'Vérification' };   // les camions gardent leur nom
 
 // Une place est un wagon, un berceau (cradle, au sol) ou un creux (saddle, au-dessus, entre deux berceaux).
 const placesDe = (kind) => (kind === 'wagon' ? etat.wagons : kind === 'cradle' ? etat.cradles : etat.saddles);
@@ -89,10 +90,13 @@ const bobineDe = (lieu) => (lieu.kind === 'wagon' && !etat.train ? 0 : placesDe(
 const zoneDe = (lieu) => plan0.zones[centreDe(lieu)[2] - 1];
 
 // Le berceau de gauche sous un creux (son rang dans le tableau, à partir de 0). Celui de droite est le suivant.
-function gaucheDe(creux) {
-  const [, , zone, rangee, colonne] = plan0.saddles[creux];
-  return colonne - 1 + plan0.columns * ((rangee - 1) + plan0.rows * (zone - 1));
+// La table est préparée une fois, au chargement de la page : même zone, même rangée, même colonne.
+let gauches = [];
+function preparerGauches() {
+  const rangs = new Map(plan0.cradles.map((b, n) => [b.slice(2).join('-'), n]));
+  gauches = plan0.saddles.map((c) => rangs.get(c.slice(2).join('-')));
 }
+const gaucheDe = (creux) => gauches[creux];
 
 // Altitude du sommet d'une bobine posée à une place.
 function sommetDe(lieu, numero) {
@@ -199,13 +203,29 @@ function dessinerPlan(crochet) {
   ctx.fillRect(0, (wy - 2.4) * echelle, plan.width, 4.8 * echelle);
   ctx.strokeStyle = '#7a6a50'; ctx.lineWidth = 2;
   for (const d of [-1, 1]) { ctx.beginPath(); ctx.moveTo(0, (wy + d) * echelle); ctx.lineTo(plan.width, (wy + d) * echelle); ctx.stroke(); }
-  // Les zones de rangement et leurs berceaux.
-  const rangees = RANGEES();
+  // Les zones de rangement : un fond gris et le nom au-dessus.
+  ctx.textAlign = 'left';
   for (const zone of plan0.zones) {
+    const haut = (zone.y - plan0.rowPitch / 2) * echelle, hauteur = zone.rows * plan0.rowPitch * echelle;
     ctx.fillStyle = 'rgba(0,0,0,0.05)';
-    ctx.fillRect(zone.start * echelle, (rangees[0] - 2) * echelle, (zone.end - zone.start) * echelle, (rangees[rangees.length - 1] - rangees[0] + 4) * echelle);
-    ctx.fillStyle = '#555'; ctx.font = 'bold 12px Arial'; ctx.textAlign = 'left';
-    ctx.fillText('Zone ' + NOMS_ZONES[zone.size], zone.start * echelle, (rangees[0] - 2) * echelle - 4);
+    ctx.fillRect(zone.start * echelle, haut, (zone.end - zone.start) * echelle, hauteur);
+    ctx.fillStyle = '#555'; ctx.font = 'bold 11px Arial';
+    ctx.fillText(`${zone.name} - ${NOMS_TAILLES[zone.size]}`, zone.start * echelle, haut - 3);
+  }
+  // Les autres zones : cerclage, emballage, vérification, camions. Dessinées, pas encore actives.
+  for (const zone of plan0.areas) {
+    const x = zone.x1 * echelle, y = zone.y1 * echelle, l = (zone.x2 - zone.x1) * echelle, h = (zone.y2 - zone.y1) * echelle;
+    ctx.fillStyle = zone.kind === 'truck' ? 'rgba(90,90,90,0.10)' : zone.kind === 'check' ? 'rgba(200,60,40,0.10)' : 'rgba(240,160,0,0.12)';
+    ctx.fillRect(x, y, l, h);
+    ctx.strokeStyle = '#999'; ctx.lineWidth = 1; ctx.setLineDash([5, 4]); ctx.strokeRect(x, y, l, h); ctx.setLineDash([]);
+    ctx.fillStyle = '#555'; ctx.font = 'bold 12px Arial'; ctx.textAlign = 'center';
+    ctx.fillText(NOMS_ZONES[zone.kind] || zone.name, x + l / 2, y + h / 2 + 4);
+  }
+  // Les portes : un trait épais sur le mur.
+  ctx.fillStyle = '#2a5fd0';
+  for (const porte of plan0.doors) {
+    const x = Math.min(Math.max(porte.x * echelle - 3, 0), plan.width - 6);
+    ctx.fillRect(x, (porte.y - porte.width / 2) * echelle, 6, porte.width * echelle);
   }
   ctx.strokeStyle = '#bbb'; ctx.lineWidth = 1;
   for (const [x, y, z] of plan0.cradles) {
@@ -256,7 +276,7 @@ function dessinerPlan(crochet) {
 
 // Vue de travée : une rangée vue de côté, alignée sur le plan. Les bobines sont des cercles :
 // celles du sol dans leurs berceaux, celles du dessus dans les creux. Le pont est au-dessus.
-const RANGEES = () => [...new Set(plan0.cradles.map((p) => p[1]))];
+const RANGEES = () => [...new Set(plan0.cradles.map((p) => p[1]))].sort((a, b) => a - b);
 function dessinerTravee(crochet) {
   const haut = travee.height - 22;
   const pas = echelle;                           // même échelle en hauteur qu'en largeur : les cercles restent ronds
@@ -293,8 +313,10 @@ function dessinerTravee(crochet) {
     });
   } else {
     for (const zone of plan0.zones) {
+      // Seulement les zones qui ont une rangée à cette hauteur.
+      if (y0 < zone.y - 0.01 || y0 > zone.y + (zone.rows - 1) * plan0.rowPitch + 0.01) continue;
       tctx.fillStyle = '#888'; tctx.font = '10px Arial'; tctx.textAlign = 'center';
-      tctx.fillText('Zone ' + NOMS_ZONES[zone.size], (zone.start + zone.end) / 2 * echelle, haut + 16);
+      tctx.fillText(`${zone.name} - ${NOMS_TAILLES[zone.size]}`, (zone.start + zone.end) / 2 * echelle, haut + 16);
       tctx.fillStyle = '#bbb';
       tctx.fillRect(zone.start * echelle, Z(0) + 1, (zone.end - zone.start) * echelle, 3);
     }
@@ -306,7 +328,7 @@ function dessinerTravee(crochet) {
     });
   }
   // Le pont : la poutre en haut, le chariot, le câble, le crochet et sa charge.
-  const dansLaTravee = Math.abs(pont[1] - y0) < 1.6;
+  const dansLaTravee = Math.abs(pont[1] - y0) < plan0.rowPitch / 2 + 0.1;
   tctx.globalAlpha = dansLaTravee ? 1 : 0.3;
   tctx.fillStyle = '#f0a000';
   tctx.fillRect(pont[0] * echelle - 16, 2, 32, 9);
@@ -483,6 +505,10 @@ plan.addEventListener('click', async (evenement) => {
     plan0 = await lire('/api/layout');
     etat = (await lire('/api/state')).state;
     echelle = plan.width / plan0.length;
+    preparerGauches();
+    // Le choix de la rangée : une ligne par rangée de la halle, du haut vers la voie.
+    RANGEES().forEach((y, n) => el('rangee').add(new Option(`${n + 1} (y = ${y} m)`, n)));
+    el('rangee').add(new Option('la voie', RANGEES().length));
     plan.height = Math.round(plan0.width * echelle);
     dessinerPlan(null);
     dessinerProfil(null);

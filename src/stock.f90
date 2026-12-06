@@ -5,7 +5,8 @@
 !   cradle  un berceau, au SOL ;
 !   saddle  un creux, au SOL+1 : la bobine repose sur les deux bobines voisines du dessous.
 !
-! Les berceaux sont numérotés zone par zone, rangée par rangée, de gauche à droite.
+! Les zones sont décrites dans const.f90. Les berceaux sont numérotés zone par zone,
+! rangée par rangée, de gauche à droite.
 ! Les creux aussi : le creux numéro c d'une rangée est entre les berceaux c et c+1.
 !
 ! L'état arrive par un fichier texte écrit par le serveur :
@@ -72,78 +73,119 @@ contains
   pure function zone_pitch(z) result(p)
     integer, intent(in) :: z
     real(dp) :: p
-    p = coil_diameters(zone_size(z)) + cradle_gap
+    p = coil_diameters(zones(z)%size) + cradle_gap
   end function zone_pitch
+
+  ! Les zones n'ont pas toutes le même nombre de rangées ni de colonnes.
+  ! Pour retrouver où est la place numéro i, on avance zone par zone en retirant
+  ! ce que chaque zone contient. "less" vaut 0 pour les berceaux et 1 pour les creux :
+  ! une rangée a un creux de moins que de berceaux.
+  pure subroutine locate(i, less, z, r, c)
+    integer, intent(in)  :: i, less
+    integer, intent(out) :: z, r, c
+    integer :: rest, per_row
+
+    rest = i - 1
+    do z = 1, zone_count
+      per_row = zones(z)%columns - less
+      if (rest < zones(z)%rows*per_row) exit
+      rest = rest - zones(z)%rows*per_row
+    end do
+    z = min(z, zone_count)
+    per_row = zones(z)%columns - less
+    r = rest/per_row + 1
+    c = mod(rest, per_row) + 1
+  end subroutine locate
+
+  ! Le chemin inverse : numéro de la place en zone z, rangée r, colonne c.
+  pure function number_at(z, r, c, less) result(i)
+    integer, intent(in) :: z, r, c, less
+    integer :: i, n
+
+    i = c + (zones(z)%columns - less)*(r - 1)
+    do n = 1, z - 1
+      i = i + zones(n)%rows*(zones(n)%columns - less)
+    end do
+  end function number_at
 
   ! Zone, rangée et colonne du berceau i.
   pure function cradle_zone(i) result(z)
     integer, intent(in) :: i
-    integer :: z
-    z = (i - 1)/(rows*columns) + 1
+    integer :: z, r, c
+    call locate(i, 0, z, r, c)
   end function cradle_zone
 
   pure function cradle_row(i) result(r)
     integer, intent(in) :: i
-    integer :: r
-    r = mod((i - 1)/columns, rows) + 1
+    integer :: z, r, c
+    call locate(i, 0, z, r, c)
   end function cradle_row
 
   pure function cradle_column(i) result(c)
     integer, intent(in) :: i
-    integer :: c
-    c = mod(i - 1, columns) + 1
+    integer :: z, r, c
+    call locate(i, 0, z, r, c)
   end function cradle_column
 
   ! Centre du berceau i, en mètres.
   pure function cradle_x(i) result(x)
     integer, intent(in) :: i
     real(dp) :: x
-    x = zone_start(cradle_zone(i)) + zone_pitch(cradle_zone(i))*(cradle_column(i) - 0.5_dp)
+    integer :: z, r, c
+    call locate(i, 0, z, r, c)
+    x = zones(z)%x + zone_pitch(z)*(c - 0.5_dp)
   end function cradle_x
 
   pure function cradle_y(i) result(y)
     integer, intent(in) :: i
     real(dp) :: y
-    y = row_first_y + row_pitch_y*(cradle_row(i) - 1)
+    integer :: z, r, c
+    call locate(i, 0, z, r, c)
+    y = zones(z)%y + row_pitch*(r - 1)
   end function cradle_y
 
-  ! Zone, rangée et colonne du creux i. Il y a un creux de moins que de berceaux par rangée.
+  ! Zone, rangée et colonne du creux i. Le creux c d'une rangée est entre les berceaux c et c + 1.
   pure function saddle_zone(i) result(z)
     integer, intent(in) :: i
-    integer :: z
-    z = (i - 1)/(rows*(columns - 1)) + 1
+    integer :: z, r, c
+    call locate(i, 1, z, r, c)
   end function saddle_zone
 
   pure function saddle_row(i) result(r)
     integer, intent(in) :: i
-    integer :: r
-    r = mod((i - 1)/(columns - 1), rows) + 1
+    integer :: z, r, c
+    call locate(i, 1, z, r, c)
   end function saddle_row
 
   pure function saddle_column(i) result(c)
     integer, intent(in) :: i
-    integer :: c
-    c = mod(i - 1, columns - 1) + 1
+    integer :: z, r, c
+    call locate(i, 1, z, r, c)
   end function saddle_column
 
   ! Le berceau à gauche sous le creux i. Celui de droite est le suivant.
   pure function saddle_left(i) result(cradle)
     integer, intent(in) :: i
-    integer :: cradle
-    cradle = saddle_column(i) + columns*((saddle_row(i) - 1) + rows*(saddle_zone(i) - 1))
+    integer :: cradle, z, r, c
+    call locate(i, 1, z, r, c)
+    cradle = number_at(z, r, c, 0)
   end function saddle_left
 
   ! Centre du creux i : à mi-chemin entre ses deux berceaux.
   pure function saddle_x(i) result(x)
     integer, intent(in) :: i
     real(dp) :: x
-    x = zone_start(saddle_zone(i)) + zone_pitch(saddle_zone(i))*saddle_column(i)
+    integer :: z, r, c
+    call locate(i, 1, z, r, c)
+    x = zones(z)%x + zone_pitch(z)*c
   end function saddle_x
 
   pure function saddle_y(i) result(y)
     integer, intent(in) :: i
     real(dp) :: y
-    y = row_first_y + row_pitch_y*(saddle_row(i) - 1)
+    integer :: z, r, c
+    call locate(i, 1, z, r, c)
+    y = zones(z)%y + row_pitch*(r - 1)
   end function saddle_y
 
   ! Centre du wagon w. La voie longe le bas de la halle.
@@ -243,7 +285,7 @@ contains
     character(*), intent(in)   :: kind
     integer, intent(in)        :: index
     character(:), allocatable  :: reason
-    integer :: z, r, c, first
+    integer :: z, r, c
 
     reason = ''
     if (self%coil_at(kind, index) == 0) then
@@ -252,15 +294,12 @@ contains
     end if
     if (kind /= 'cradle') return
     ! Une bobine du SOL ne se prend pas si elle en porte une : creux de gauche ou creux de droite.
-    z = cradle_zone(index)
-    r = cradle_row(index)
-    c = cradle_column(index)
-    first = (columns - 1)*((r - 1) + rows*(z - 1))     ! numéro du creux juste avant ceux de la rangée
+    call locate(index, 0, z, r, c)
     if (c > 1) then
-      if (self%saddle(first + c - 1) /= 0) reason = 'Cette bobine en porte une autre.'
+      if (self%saddle(number_at(z, r, c - 1, 1)) /= 0) reason = 'Cette bobine en porte une autre.'
     end if
-    if (c < columns) then
-      if (self%saddle(first + c) /= 0) reason = 'Cette bobine en porte une autre.'
+    if (c < zones(z)%columns) then
+      if (self%saddle(number_at(z, r, c, 1)) /= 0) reason = 'Cette bobine en porte une autre.'
     end if
   end function take_refusal
 
@@ -287,11 +326,11 @@ contains
     case ('cradle')
       if (self%cradle(index) /= 0) then
         reason = 'Ce berceau est deja occupe.'
-      else if (size_of(code) > zone_size(cradle_zone(index))) then
+      else if (size_of(code) > zones(cradle_zone(index))%size) then
         reason = 'Cette bobine est trop grosse pour cette zone.'
       end if
     case ('saddle')
-      wanted = zone_size(saddle_zone(index))
+      wanted = zones(saddle_zone(index))%size
       left = saddle_left(index)
       if (self%saddle(index) /= 0) then
         reason = 'Ce creux est deja occupe.'
@@ -353,7 +392,7 @@ contains
       ! Dans un creux : trois cercles qui se touchent. Les centres des deux bobines du
       ! dessous sont à "below" du sol et écartés d'un pas ; celui du dessus est plus haut
       ! de la racine de (somme des rayons)² - (demi-pas)², par le théorème de Pythagore.
-      below = coil_diameters(zone_size(saddle_zone(index)))/2
+      below = coil_diameters(zones(saddle_zone(index))%size)/2
       above = diameter_of(code)/2
       half = zone_pitch(saddle_zone(index))/2
       z = below + sqrt((below + above)**2 - half**2) + above
