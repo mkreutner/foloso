@@ -17,6 +17,7 @@
 !   ensuite  : la bobine de chaque berceau, une rangée par ligne
 !   ensuite  : la bobine de chaque creux
 !   ensuite  : la bobine de chaque poste
+!   ensuite  : le nombre de zones fermées, puis pour chacune x1 y1 x2 y2 en mètres
 ! Une bobine s'écrit numéro x 100 + état x 10 + taille : 1213 est la bobine 12, cerclée, de taille 3.
 ! États : 0 brute, 1 cerclée, 2 emballée. Tailles : 1 petite, 2 moyenne, 3 grosse.
 module stock
@@ -36,11 +37,14 @@ module stock
     integer  :: cradle(cradle_count) = 0
     integer  :: saddle(saddle_count) = 0
     integer  :: post(post_count) = 0
+    integer  :: closed_count = 0              ! zones fermées : un humain y travaille
+    real(dp) :: closed(4, max_closed) = 0.0_dp ! par zone fermée : x1, y1, x2, y2
     real(dp) :: crane(2) = crane_home
   contains
     procedure :: read_file
     procedure :: fill
     procedure :: coil_at
+    procedure :: is_closed
     procedure :: take_refusal
     procedure :: put_refusal
     procedure :: take
@@ -264,7 +268,7 @@ contains
     class(stock_t), intent(inout) :: self
     character(*), intent(in) :: file
     logical, intent(out) :: ok
-    integer :: unit, status, present
+    integer :: unit, status, present, extra
 
     ok = .false.
     open (newunit=unit, file=file, status='old', action='read', iostat=status)
@@ -276,11 +280,44 @@ contains
     if (status == 0) read (unit, *, iostat=status) self%cradle
     if (status == 0) read (unit, *, iostat=status) self%saddle
     if (status == 0) read (unit, *, iostat=status) self%post
+    ! Les zones fermées sont en fin de fichier. Un fichier qui n'en parle pas n'en a aucune.
+    if (status == 0) then
+      read (unit, *, iostat=extra) self%closed_count
+      if (extra /= 0) self%closed_count = 0
+      self%closed_count = min(max(self%closed_count, 0), max_closed)
+      if (self%closed_count > 0) read (unit, *, iostat=status) self%closed(:, 1:self%closed_count)
+    end if
     close (unit)
     if (status /= 0) return
     self%train = present /= 0
     ok = .true.
   end subroutine read_file
+
+  ! Le point (x, y) est-il dans une zone fermée ?
+  pure function is_closed(self, x, y) result(yes)
+    class(stock_t), intent(in) :: self
+    real(dp), intent(in) :: x, y
+    logical :: yes
+    integer :: n
+
+    yes = .false.
+    do n = 1, self%closed_count
+      if (x >= self%closed(1, n) .and. x <= self%closed(3, n) .and. &
+          y >= self%closed(2, n) .and. y <= self%closed(4, n)) yes = .true.
+    end do
+  end function is_closed
+
+  ! Une place est fermée si son centre est dans une zone fermée.
+  pure function place_closed(self, kind, index) result(yes)
+    class(stock_t), intent(in) :: self
+    character(*), intent(in)   :: kind
+    integer, intent(in)        :: index
+    logical  :: yes
+    real(dp) :: x, y
+
+    call place_xy(kind, index, x, y)
+    yes = self%is_closed(x, y)
+  end function place_closed
 
   ! La bobine qui se trouve à cette place (son code), 0 s'il n'y en a pas.
   pure function coil_at(self, kind, index) result(code)
@@ -316,6 +353,10 @@ contains
       reason = 'Aucune bobine a prendre a cet endroit.'
       return
     end if
+    if (place_closed(self, kind, index)) then
+      reason = 'Zone fermee : un humain y travaille.'
+      return
+    end if
     if (kind /= 'cradle') return
     ! Une bobine du SOL ne se prend pas si elle en porte une : creux de gauche ou creux de droite.
     call locate(index, 0, z, r, c)
@@ -338,6 +379,10 @@ contains
     reason = ''
     if (.not. is_place(kind, index)) then
       reason = 'Cette place n''existe pas.'
+      return
+    end if
+    if (place_closed(self, kind, index)) then
+      reason = 'Zone fermee : un humain y travaille.'
       return
     end if
     select case (kind)
@@ -411,11 +456,14 @@ contains
     case ('saddle')
       self%saddle(index) = code
     case ('post')
-      if (posts(index)%kind == 'packing') then
+      select case (posts(index)%kind)
+      case ('packing')
         self%post(index) = with_status(code, status_packed)
-      else
+      case ('strapping')
         self%post(index) = with_status(code, max(status_of(code), status_strapped))
-      end if
+      case default
+        self%post(index) = code                 ! poste de vérification : la bobine ne change pas
+      end select
     end select
   end subroutine put
 
@@ -461,6 +509,9 @@ contains
     do i = 1, post_count
       code = self%post(i)
       if (code /= 0) call h%raise_block(posts(i)%x, posts(i)%y, diameter_of(code), coil_width, diameter_of(code))
+    end do
+    do i = 1, self%closed_count
+      call h%block_area(self%closed(1, i), self%closed(2, i), self%closed(3, i), self%closed(4, i))
     end do
     if (.not. self%train) return
     do w = 1, wagon_count

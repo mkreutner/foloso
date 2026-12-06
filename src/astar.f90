@@ -220,6 +220,7 @@ contains
       ok = h%is_free(p(1), p(2), p(3))
       if (ok) return
       if (p(1) < 1 .or. p(1) > h%nx .or. p(2) < 1 .or. p(2) > h%ny .or. p(3) < 1 .or. p(3) > h%nz) return
+      if (h%blocked(p(1), p(2))) return          ! zone fermée : aucune exception
       if (all(p(1:2) == start(1:2)) .or. all(p(1:2) == goal(1:2))) then
         ok = h%altitude(p(3)) >= h%height(p(1), p(2)) - 1.0e-9_dp
       end if

@@ -127,7 +127,7 @@ contains
 
     index = 0
     do i = 1, post_count
-      if (posts(i)%kind == kind .and. st%post(i) == 0) then
+      if (posts(i)%kind == kind .and. st%post(i) == 0 .and. .not. st%is_closed(posts(i)%x, posts(i)%y)) then
         index = i
         return
       end if
@@ -203,14 +203,14 @@ contains
     end do
     do i = 1, post_count
       if (.not. ok) exit
-      if (posts(i)%kind /= 'strapping' .or. st%post(i) == 0) cycle
+      if (posts(i)%kind /= 'strapping' .or. len(st%take_refusal('post', i)) > 0) cycle
       to = free_post(st, 'packing')
       if (to == 0) exit
       call move(h, st, speed, crane, 'post', i, 'post', to, moves, ok)
     end do
     do i = 1, post_count
       if (.not. ok) exit
-      if (posts(i)%kind /= 'packing' .or. st%post(i) == 0) cycle
+      if (posts(i)%kind /= 'packing' .or. len(st%take_refusal('post', i)) > 0) cycle
       call best_storage(st, st%post(i), posts(i)%x, posts(i)%y, speed, kind, to)
       if (to == 0) cycle                        ! le stock est plein : la bobine reste sur son poste
       call move(h, st, speed, crane, 'post', i, trim(hall_kinds(kind)), to, moves, ok)
@@ -364,7 +364,7 @@ contains
   !   cradles : par berceau, x, y, zone, rangée, colonne
   !   saddles : par creux, x, y, zone, rangée, colonne (entre les berceaux colonne et colonne + 1)
   !   areas   : les autres zones (cerclage, emballage, vérification, camions)
-  !   posts   : par poste, x, y et sa sorte (strapping ou packing)
+  !   posts   : par poste, x, y et sa sorte (strapping, packing ou check)
   !   doors   : les portes
   subroutine print_layout(h, speed)
     type(hall_t), intent(in) :: h

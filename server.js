@@ -28,6 +28,18 @@ const WAGONS = layout.wagons.length, CRADLES = layout.cradles.length, SADDLES = 
 // Un wagon, un berceau (au sol), un creux (au sol + 1), un poste de cerclage ou d'emballage.
 const KINDS = ['wagon', 'cradle', 'saddle', 'post'];
 
+// Les zones où un humain peut entrer : les zones de rangement, le cerclage, l'emballage, la vérification.
+// Chacune a un nom et un rectangle en mètres. La page les reçoit avec la géométrie.
+const AREA_NAMES = { strapping: 'Cerclage', packing: 'Emballage', check: 'Vérification' };
+layout.closable = layout.zones.map((zone) => ({
+  name: zone.name,
+  x1: zone.start, y1: zone.y - layout.rowPitch / 2,
+  x2: zone.end, y2: zone.y + (zone.rows - 0.5) * layout.rowPitch,
+})).concat(layout.areas.filter((area) => AREA_NAMES[area.kind]).map((area) => ({
+  name: AREA_NAMES[area.kind], x1: area.x1, y1: area.y1, x2: area.x2, y2: area.y2,
+})));
+const inside = (zone, x, y) => x >= zone.x1 && x <= zone.x2 && y >= zone.y1 && y <= zone.y2;
+
 // Une place en halle est un berceau, un creux ou un poste. Chacune porte une bobine, ou 0.
 const emptyState = () => ({
   nextCoil: 1,
@@ -39,6 +51,8 @@ const emptyState = () => ({
   crane: { x: 4, y: 4 },
   sizes: {},            // taille de chaque bobine : 1 petite, 2 moyenne, 3 grosse
   status: {},           // état de chaque bobine : absent ou 0 brute, 1 cerclée, 2 emballée
+  verified: {},         // les bobines qu'un humain a vérifiées
+  human: null,          // l'humain en halle : null, ou { zone: rang de sa zone dans layout.closable }
 });
 
 function readJson(file, fallback) {
@@ -58,6 +72,8 @@ if (!Array.isArray(state.cradles) || state.cradles.length !== CRADLES
 // Un état d'avant les postes reste lisible : les postes sont vides et toutes les bobines sont brutes.
 if (!Array.isArray(state.posts) || state.posts.length !== POSTS) state.posts = Array(POSTS).fill(0);
 if (!state.status) state.status = {};
+if (!state.verified) state.verified = {};
+if (state.human === undefined || (state.human && !layout.closable[state.human.zone])) state.human = null;
 const SIZE_NAMES = ['', 'petite', 'moyenne', 'grosse'];
 const sizeOf = (coil) => state.sizes[coil] || 2;
 const STATUS_NAMES = ['brute', 'cerclée', 'emballée'];
@@ -82,6 +98,10 @@ function writeFortranState() {
   byTen(state.cradles);
   byTen(state.saddles);
   byTen(state.posts);
+  // Les zones fermées : leur nombre, puis un rectangle par ligne. Une seule pour l'instant, celle de l'humain.
+  const closed = state.human ? [layout.closable[state.human.zone]] : [];
+  lines.push(String(closed.length));
+  for (const zone of closed) lines.push(`${zone.x1} ${zone.y1} ${zone.x2} ${zone.y2}`);
   fs.writeFileSync(FORTRAN_FILE, lines.join('\n') + '\n');
 }
 
@@ -134,6 +154,37 @@ function apply(moves, operation) {
 
 const LABELS = { unload: 'Déchargement', load: 'Chargement', prepare: 'Préparation', move: 'Manuel' };
 
+// Un humain entre dans une zone. Elle est fermée au pont tant qu'il y est.
+// Il vérifie toutes les bobines qui s'y trouvent.
+function humanEnters(index) {
+  const zone = layout.closable[index];
+  if (!zone) return { ok: false, reason: 'Cette zone n\'existe pas.', state };
+  if (state.human) return { ok: false, reason: 'Un humain est déjà dans la halle.', state };
+  if (inside(zone, state.crane.x, state.crane.y)) {
+    return { ok: false, reason: 'Le pont est au-dessus de cette zone. Déplace-le d\'abord (deux clics hors des bobines).', state };
+  }
+  const before = JSON.parse(JSON.stringify(state));
+  state.human = { zone: index };
+  let checked = 0;
+  for (const kind of ['cradle', 'saddle', 'post']) {
+    const places = placesOf(kind), points = kind === 'cradle' ? layout.cradles : kind === 'saddle' ? layout.saddles : layout.posts;
+    places.forEach((coil, n) => {
+      if (coil && inside(zone, points[n][0], points[n][1])) { state.verified[coil] = true; checked += 1; }
+    });
+  }
+  history.push({ date: new Date().toISOString(), operation: 'Vérification', coil: '', from: 'zone ' + zone.name, to: `${checked} bobines vérifiées`, seconds: '' });
+  save();
+  return { ok: true, before, state, checked };
+}
+
+function humanLeaves() {
+  if (!state.human) return { ok: false, reason: 'Aucun humain dans la halle.', state };
+  const before = JSON.parse(JSON.stringify(state));
+  state.human = null;
+  save();
+  return { ok: true, before, state };
+}
+
 // Ce qu'on répond quand le Fortran ne trouve aucun mouvement à faire.
 const NOTHING = {
   unload: 'Aucune place en halle pour ces bobines.',
@@ -174,12 +225,19 @@ const server = http.createServer(async (request, response) => {
     const values = ['x1', 'y1', 'x2', 'y2'].map((name) => Number(url.searchParams.get(name)));
     if (values.some((value) => !Number.isFinite(value))) { send(response, 400, { ok: false, reason: 'Il faut x1, y1, x2, y2.' }); return; }
     writeFortranState();
-    send(response, 200, await fortran(['path', FORTRAN_FILE, ...values.map((value) => value.toFixed(3))]));
+    const result = await fortran(['path', FORTRAN_FILE, ...values.map((value) => value.toFixed(3))]);
+    // Le pont reste là où ce trajet l'a mené.
+    if (result.ok && result.moves.length > 0) {
+      const last = result.moves[0].points[result.moves[0].points.length - 1];
+      state.crane = { x: last[0], y: last[1] };
+      save();
+    }
+    send(response, 200, result);
     return;
   }
 
   // Les routes qui changent l'état : une seule à la fois.
-  if (['/api/train', '/api/unload', '/api/load', '/api/prepare', '/api/move', '/api/reset'].includes(route)) {
+  if (['/api/train', '/api/unload', '/api/load', '/api/prepare', '/api/move', '/api/reset', '/api/human/enter', '/api/human/leave'].includes(route)) {
     if (busy) { send(response, 409, { ok: false, reason: 'Un calcul est deja en cours.' }); return; }
     busy = true;
     try {
@@ -207,6 +265,10 @@ const server = http.createServer(async (request, response) => {
         } else {
           send(response, 200, await operation('move', [fromKind, String(from), toKind, String(to)]));
         }
+      } else if (route === '/api/human/enter') {
+        send(response, 200, humanEnters(Number(url.searchParams.get('zone'))));
+      } else if (route === '/api/human/leave') {
+        send(response, 200, humanLeaves());
       } else if (route === '/api/prepare') {
         send(response, 200, await operation('prepare'));
       } else if (route === '/api/unload') {
