@@ -3,7 +3,7 @@
 !   pont layout                          la géométrie de la halle, en JSON
 !   pont unload <état>                   décharge le train dans la halle
 !   pont load <état>                     charge le train depuis la halle
-!   pont move <état> <de> n <vers> m     une bobine choisie : de et vers valent wagon ou slot
+!   pont move <état> <de> n <vers> m     une bobine choisie : de et vers valent wagon, cradle ou saddle
 !   pont path <état> x1 y1 x2 y2         un trajet à vide entre deux points
 !
 ! <état> est le fichier texte décrit dans stock.f90. Toutes les réponses sont en JSON.
@@ -55,7 +55,7 @@ program pont
     if (ok) then
       call plan_move(h, st, speed, trim(from_kind), from, trim(to_kind), to)
     else
-      call print_error('Il faut : move <etat> <wagon|slot> n <wagon|slot> m.')
+      call print_error('Il faut : move <etat> <wagon|cradle|saddle> n <wagon|cradle|saddle> m.')
     end if
   case ('path')
     call read_numbers(values, ok)
@@ -91,8 +91,14 @@ contains
     call get_command_argument(6, text)
     read (text, *, iostat=status) to
     if (status /= 0) return
-    ok = (from_kind == 'wagon' .or. from_kind == 'slot') .and. (to_kind == 'wagon' .or. to_kind == 'slot')
+    ok = is_kind(from_kind) .and. is_kind(to_kind)
   end subroutine read_move
+
+  pure function is_kind(word) result(yes)
+    character(*), intent(in) :: word
+    logical :: yes
+    yes = word == 'wagon' .or. word == 'cradle' .or. word == 'saddle'
+  end function is_kind
 
   subroutine read_numbers(values, ok)
     real(dp), intent(out) :: values(4)

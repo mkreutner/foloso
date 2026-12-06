@@ -1,9 +1,19 @@
-! Le contenu de la halle : les emplacements au sol, le train et ses wagons.
+! Le contenu de la halle : les zones de rangement, le train et ses wagons.
+!
+! Les bobines sont couchées sur l'arrondi. Il y a trois sortes de places :
+!   wagon   un wagon du train ;
+!   cradle  un berceau, au SOL ;
+!   saddle  un creux, au SOL+1 : la bobine repose sur les deux bobines voisines du dessous.
+!
+! Les berceaux sont numérotés zone par zone, rangée par rangée, de gauche à droite.
+! Les creux aussi : le creux numéro c d'une rangée est entre les berceaux c et c+1.
+!
 ! L'état arrive par un fichier texte écrit par le serveur :
-!   ligne 1      : 1 si un train est sur la voie, 0 sinon
-!   ligne 2      : la bobine de chaque wagon (0 = wagon vide)
-!   ligne 3      : la position du pont, x et y en mètres
-!   lignes 4...  : par emplacement, ses trois bobines de bas en haut (0 = rien)
+!   ligne 1  : 1 si un train est sur la voie, 0 sinon
+!   ligne 2  : la bobine de chaque wagon (0 = vide)
+!   ligne 3  : la position du pont, x et y en mètres
+!   ensuite  : la bobine de chaque berceau, une rangée par ligne
+!   ensuite  : la bobine de chaque creux, une rangée par ligne
 ! Une bobine s'écrit numéro x 10 + taille : 123 est la bobine 12, de taille 3.
 ! Tailles : 1 petite, 2 moyenne, 3 grosse.
 module stock
@@ -12,25 +22,32 @@ module stock
   use const
   implicit none
   private
-  public :: stock_t, size_of, number_of, height_of
-  public :: slot_x, slot_y, wagon_x, wagon_y
+  public :: stock_t, size_of, number_of, diameter_of
+  public :: cradle_zone, cradle_row, cradle_column, cradle_x, cradle_y
+  public :: saddle_zone, saddle_row, saddle_column, saddle_x, saddle_y, saddle_left
+  public :: wagon_x, wagon_y, zone_pitch, is_place, place_xy, rest_top
 
   type :: stock_t
     logical  :: train = .false.
     integer  :: wagon(wagon_count) = 0
-    integer  :: slot(levels, slot_count) = 0
+    integer  :: cradle(cradle_count) = 0
+    integer  :: saddle(saddle_count) = 0
     real(dp) :: crane(2) = crane_home
   contains
     procedure :: read_file
     procedure :: fill
-    procedure :: count_in
-    procedure :: top_of
-    procedure :: pile_height
+    procedure :: coil_at
+    procedure :: take_refusal
+    procedure :: put_refusal
+    procedure :: take
+    procedure :: put
   end type stock_t
 
 contains
 
-  ! Taille (1 à 3), numéro et hauteur d'une bobine, d'après son code.
+  ! --- Les bobines ----------------------------------------------------------
+
+  ! Taille (1 à 3), numéro et diamètre d'une bobine, d'après son code.
   pure function size_of(code) result(s)
     integer, intent(in) :: code
     integer :: s
@@ -43,24 +60,91 @@ contains
     n = code/10
   end function number_of
 
-  pure function height_of(code) result(z)
+  pure function diameter_of(code) result(d)
     integer, intent(in) :: code
-    real(dp) :: z
-    z = coil_heights(size_of(code))
-  end function height_of
+    real(dp) :: d
+    d = coil_diameters(size_of(code))
+  end function diameter_of
 
-  ! Centre de l'emplacement s, en mètres. Douze colonnes, cinq rangées.
-  pure function slot_x(s) result(x)
-    integer, intent(in) :: s
+  ! --- La géométrie des places ----------------------------------------------
+
+  ! Pas entre deux berceaux de la zone z : le diamètre de sa taille, plus le jeu.
+  pure function zone_pitch(z) result(p)
+    integer, intent(in) :: z
+    real(dp) :: p
+    p = coil_diameters(zone_size(z)) + cradle_gap
+  end function zone_pitch
+
+  ! Zone, rangée et colonne du berceau i.
+  pure function cradle_zone(i) result(z)
+    integer, intent(in) :: i
+    integer :: z
+    z = (i - 1)/(rows*columns) + 1
+  end function cradle_zone
+
+  pure function cradle_row(i) result(r)
+    integer, intent(in) :: i
+    integer :: r
+    r = mod((i - 1)/columns, rows) + 1
+  end function cradle_row
+
+  pure function cradle_column(i) result(c)
+    integer, intent(in) :: i
+    integer :: c
+    c = mod(i - 1, columns) + 1
+  end function cradle_column
+
+  ! Centre du berceau i, en mètres.
+  pure function cradle_x(i) result(x)
+    integer, intent(in) :: i
     real(dp) :: x
-    x = slot_first_x + slot_pitch_x*mod(s - 1, columns)
-  end function slot_x
+    x = zone_start(cradle_zone(i)) + zone_pitch(cradle_zone(i))*(cradle_column(i) - 0.5_dp)
+  end function cradle_x
 
-  pure function slot_y(s) result(y)
-    integer, intent(in) :: s
+  pure function cradle_y(i) result(y)
+    integer, intent(in) :: i
     real(dp) :: y
-    y = slot_first_y + slot_pitch_y*((s - 1)/columns)
-  end function slot_y
+    y = row_first_y + row_pitch_y*(cradle_row(i) - 1)
+  end function cradle_y
+
+  ! Zone, rangée et colonne du creux i. Il y a un creux de moins que de berceaux par rangée.
+  pure function saddle_zone(i) result(z)
+    integer, intent(in) :: i
+    integer :: z
+    z = (i - 1)/(rows*(columns - 1)) + 1
+  end function saddle_zone
+
+  pure function saddle_row(i) result(r)
+    integer, intent(in) :: i
+    integer :: r
+    r = mod((i - 1)/(columns - 1), rows) + 1
+  end function saddle_row
+
+  pure function saddle_column(i) result(c)
+    integer, intent(in) :: i
+    integer :: c
+    c = mod(i - 1, columns - 1) + 1
+  end function saddle_column
+
+  ! Le berceau à gauche sous le creux i. Celui de droite est le suivant.
+  pure function saddle_left(i) result(cradle)
+    integer, intent(in) :: i
+    integer :: cradle
+    cradle = saddle_column(i) + columns*((saddle_row(i) - 1) + rows*(saddle_zone(i) - 1))
+  end function saddle_left
+
+  ! Centre du creux i : à mi-chemin entre ses deux berceaux.
+  pure function saddle_x(i) result(x)
+    integer, intent(in) :: i
+    real(dp) :: x
+    x = zone_start(saddle_zone(i)) + zone_pitch(saddle_zone(i))*saddle_column(i)
+  end function saddle_x
+
+  pure function saddle_y(i) result(y)
+    integer, intent(in) :: i
+    real(dp) :: y
+    y = row_first_y + row_pitch_y*(saddle_row(i) - 1)
+  end function saddle_y
 
   ! Centre du wagon w. La voie longe le bas de la halle.
   pure function wagon_x(w) result(x)
@@ -74,72 +158,231 @@ contains
     y = track_y
   end function wagon_y
 
+  ! Cette place existe-t-elle ?
+  pure function is_place(kind, index) result(yes)
+    character(*), intent(in) :: kind
+    integer, intent(in) :: index
+    logical :: yes
+
+    select case (kind)
+    case ('wagon')
+      yes = index >= 1 .and. index <= wagon_count
+    case ('cradle')
+      yes = index >= 1 .and. index <= cradle_count
+    case ('saddle')
+      yes = index >= 1 .and. index <= saddle_count
+    case default
+      yes = .false.
+    end select
+  end function is_place
+
+  ! Centre d'une place, en mètres.
+  pure subroutine place_xy(kind, index, x, y)
+    character(*), intent(in) :: kind
+    integer, intent(in)   :: index
+    real(dp), intent(out) :: x, y
+
+    select case (kind)
+    case ('wagon')
+      x = wagon_x(index)
+      y = wagon_y()
+    case ('cradle')
+      x = cradle_x(index)
+      y = cradle_y(index)
+    case default
+      x = saddle_x(index)
+      y = saddle_y(index)
+    end select
+  end subroutine place_xy
+
+  ! --- Le contenu -----------------------------------------------------------
+
   subroutine read_file(self, file, ok)
     class(stock_t), intent(inout) :: self
     character(*), intent(in) :: file
     logical, intent(out) :: ok
-    integer :: unit, status, present, s
+    integer :: unit, status, present
 
     ok = .false.
     open (newunit=unit, file=file, status='old', action='read', iostat=status)
     if (status /= 0) return
+    ! Une lecture à format libre passe d'elle-même à la ligne tant qu'il manque des valeurs.
     read (unit, *, iostat=status) present
     if (status == 0) read (unit, *, iostat=status) self%wagon
     if (status == 0) read (unit, *, iostat=status) self%crane
-    do s = 1, slot_count
-      if (status == 0) read (unit, *, iostat=status) self%slot(:, s)
-    end do
+    if (status == 0) read (unit, *, iostat=status) self%cradle
+    if (status == 0) read (unit, *, iostat=status) self%saddle
     close (unit)
     if (status /= 0) return
     self%train = present /= 0
     ok = .true.
   end subroutine read_file
 
-  pure function count_in(self, s) result(n)
+  ! La bobine qui se trouve à cette place (son code), 0 s'il n'y en a pas.
+  pure function coil_at(self, kind, index) result(code)
     class(stock_t), intent(in) :: self
-    integer, intent(in) :: s
-    integer :: n
-    n = count(self%slot(:, s) /= 0)
-  end function count_in
+    character(*), intent(in)   :: kind
+    integer, intent(in)        :: index
+    integer :: code
 
-  ! La bobine du dessus de l'emplacement s, 0 s'il est vide.
-  pure function top_of(self, s) result(coil)
-    class(stock_t), intent(in) :: self
-    integer, intent(in) :: s
-    integer :: coil, n
-    coil = 0
-    n = self%count_in(s)
-    if (n > 0) coil = self%slot(n, s)
-  end function top_of
+    code = 0
+    if (.not. is_place(kind, index)) return
+    select case (kind)
+    case ('wagon')
+      if (self%train) code = self%wagon(index)
+    case ('cradle')
+      code = self%cradle(index)
+    case ('saddle')
+      code = self%saddle(index)
+    end select
+  end function coil_at
 
-  ! Hauteur de la pile de l'emplacement s, en mètres.
-  pure function pile_height(self, s) result(z)
+  ! Pourquoi on ne peut pas prendre la bobine de cette place. Vide si on peut.
+  pure function take_refusal(self, kind, index) result(reason)
     class(stock_t), intent(in) :: self
-    integer, intent(in) :: s
-    real(dp) :: z
-    integer  :: n
-    z = 0.0_dp
-    do n = 1, levels
-      if (self%slot(n, s) /= 0) z = z + height_of(self%slot(n, s))
-    end do
-  end function pile_height
+    character(*), intent(in)   :: kind
+    integer, intent(in)        :: index
+    character(:), allocatable  :: reason
+    integer :: z, r, c, first
+
+    reason = ''
+    if (self%coil_at(kind, index) == 0) then
+      reason = 'Aucune bobine a prendre a cet endroit.'
+      return
+    end if
+    if (kind /= 'cradle') return
+    ! Une bobine du SOL ne se prend pas si elle en porte une : creux de gauche ou creux de droite.
+    z = cradle_zone(index)
+    r = cradle_row(index)
+    c = cradle_column(index)
+    first = (columns - 1)*((r - 1) + rows*(z - 1))     ! numéro du creux juste avant ceux de la rangée
+    if (c > 1) then
+      if (self%saddle(first + c - 1) /= 0) reason = 'Cette bobine en porte une autre.'
+    end if
+    if (c < columns) then
+      if (self%saddle(first + c) /= 0) reason = 'Cette bobine en porte une autre.'
+    end if
+  end function take_refusal
+
+  ! Pourquoi on ne peut pas poser la bobine "code" à cette place. Vide si on peut.
+  pure function put_refusal(self, kind, index, code) result(reason)
+    class(stock_t), intent(in) :: self
+    character(*), intent(in)   :: kind
+    integer, intent(in)        :: index, code
+    character(:), allocatable  :: reason
+    integer :: wanted, left
+
+    reason = ''
+    if (.not. is_place(kind, index)) then
+      reason = 'Cette place n''existe pas.'
+      return
+    end if
+    select case (kind)
+    case ('wagon')
+      if (.not. self%train) then
+        reason = 'Aucun train sur la voie.'
+      else if (self%wagon(index) /= 0) then
+        reason = 'Ce wagon est deja charge.'
+      end if
+    case ('cradle')
+      if (self%cradle(index) /= 0) then
+        reason = 'Ce berceau est deja occupe.'
+      else if (size_of(code) > zone_size(cradle_zone(index))) then
+        reason = 'Cette bobine est trop grosse pour cette zone.'
+      end if
+    case ('saddle')
+      wanted = zone_size(saddle_zone(index))
+      left = saddle_left(index)
+      if (self%saddle(index) /= 0) then
+        reason = 'Ce creux est deja occupe.'
+      else if (self%cradle(left) == 0 .or. self%cradle(left + 1) == 0) then
+        reason = 'Il faut deux bobines au sol pour poser dans un creux.'
+      else if (size_of(self%cradle(left)) /= wanted .or. size_of(self%cradle(left + 1)) /= wanted) then
+        reason = 'Les deux bobines du dessous doivent etre de la taille de la zone.'
+      else if (size_of(code) > wanted) then
+        reason = 'Cette bobine est trop grosse pour cette zone.'
+      end if
+    end select
+  end function put_refusal
+
+  ! Retire la bobine d'une place et rend son code.
+  subroutine take(self, kind, index, code)
+    class(stock_t), intent(inout) :: self
+    character(*), intent(in)      :: kind
+    integer, intent(in)           :: index
+    integer, intent(out)          :: code
+
+    code = self%coil_at(kind, index)
+    select case (kind)
+    case ('wagon')
+      self%wagon(index) = 0
+    case ('cradle')
+      self%cradle(index) = 0
+    case ('saddle')
+      self%saddle(index) = 0
+    end select
+  end subroutine take
+
+  subroutine put(self, kind, index, code)
+    class(stock_t), intent(inout) :: self
+    character(*), intent(in)      :: kind
+    integer, intent(in)           :: index, code
+
+    select case (kind)
+    case ('wagon')
+      self%wagon(index) = code
+    case ('cradle')
+      self%cradle(index) = code
+    case ('saddle')
+      self%saddle(index) = code
+    end select
+  end subroutine put
+
+  ! Altitude du sommet de la bobine "code" quand elle repose à cette place, en mètres.
+  pure function rest_top(kind, index, code) result(z)
+    character(*), intent(in) :: kind
+    integer, intent(in)      :: index, code
+    real(dp) :: z, below, above, half
+
+    select case (kind)
+    case ('wagon')
+      z = wagon_height + diameter_of(code)
+    case ('cradle')
+      z = diameter_of(code)
+    case default
+      ! Dans un creux : trois cercles qui se touchent. Les centres des deux bobines du
+      ! dessous sont à "below" du sol et écartés d'un pas ; celui du dessus est plus haut
+      ! de la racine de (somme des rayons)² - (demi-pas)², par le théorème de Pythagore.
+      below = coil_diameters(zone_size(saddle_zone(index)))/2
+      above = diameter_of(code)/2
+      half = zone_pitch(saddle_zone(index))/2
+      z = below + sqrt((below + above)**2 - half**2) + above
+    end select
+  end function rest_top
 
   ! Reporte le contenu dans la carte des hauteurs de la halle.
+  ! Une bobine couchée occupe son diamètre le long de X et sa largeur le long de Y.
   subroutine fill(self, h)
     class(stock_t), intent(in) :: self
     type(hall_t), intent(inout) :: h
-    integer :: s, w
+    integer :: i, w, code
 
     call h%clear()
-    do s = 1, slot_count
-      if (self%count_in(s) > 0) &
-        call h%set_block(slot_x(s), slot_y(s), coil_size, coil_size, self%pile_height(s))
+    do i = 1, cradle_count
+      code = self%cradle(i)
+      if (code /= 0) call h%raise_block(cradle_x(i), cradle_y(i), diameter_of(code), coil_width, diameter_of(code))
+    end do
+    do i = 1, saddle_count
+      code = self%saddle(i)
+      if (code /= 0) &
+        call h%raise_block(saddle_x(i), saddle_y(i), diameter_of(code), coil_width, rest_top('saddle', i, code))
     end do
     if (.not. self%train) return
     do w = 1, wagon_count
-      call h%set_block(wagon_x(w), wagon_y(), wagon_length, wagon_width, wagon_height)
-      if (self%wagon(w) /= 0) &
-        call h%set_block(wagon_x(w), wagon_y(), coil_size, coil_size, wagon_height + height_of(self%wagon(w)))
+      call h%raise_block(wagon_x(w), wagon_y(), wagon_length, wagon_width, wagon_height)
+      code = self%wagon(w)
+      if (code /= 0) &
+        call h%raise_block(wagon_x(w), wagon_y(), diameter_of(code), coil_width, wagon_height + diameter_of(code))
     end do
   end subroutine fill
 
