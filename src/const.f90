@@ -31,19 +31,65 @@ module const
   ! --- Les zones de rangement -----------------------------------------------
   ! Les bobines sont couchées sur l'arrondi, dans des berceaux alignés en rangées.
   ! Chaque zone est prévue pour une taille de bobine : 1 petite, 2 moyenne, 3 grosse.
-  integer, parameter  :: zone_count = 3
-  integer, parameter  :: zone_size(zone_count) = [3, 2, 1]
-  ! Début de chaque zone le long de X, en mètres.
-  real(dp), parameter :: zone_start(zone_count) = [6.0_dp, 38.0_dp, 64.0_dp]
-  ! Rangées par zone, et berceaux par rangée.
-  integer, parameter  :: rows = 5, columns = 10
-  ! Centre de la première rangée et pas entre deux rangées le long de Y, en mètres.
-  real(dp), parameter :: row_first_y = 4.0_dp, row_pitch_y = 6.0_dp
+  ! Une zone est décrite par un type dérivé : un groupe de valeurs qui vont ensemble.
+  type :: zone_t
+    character(2) :: name      ! nom affiché : G1, P2...
+    integer  :: size          ! taille prévue
+    real(dp) :: x             ! début de la zone le long de X, en mètres
+    real(dp) :: y             ! centre de la première rangée le long de Y, en mètres
+    integer  :: rows          ! nombre de rangées
+    integer  :: columns       ! berceaux par rangée
+  end type zone_t
+
+  ! Bande du haut : deux zones de grosses, puis des petites au-dessus des moyennes.
+  ! Bande du bas, au-dessus de la voie : petites, moyennes, grosses.
+  ! Entre les deux bandes, une allée reste libre : le pont a toujours un passage.
+  type(zone_t), parameter :: zones(*) = [ &
+    zone_t('G1', 3,  3.0_dp,  3.5_dp, 5,  8), &
+    zone_t('G2', 3, 29.0_dp,  3.5_dp, 5,  8), &
+    zone_t('P1', 1, 55.0_dp,  3.5_dp, 2, 13), &
+    zone_t('M1', 2, 55.0_dp, 12.5_dp, 2, 10), &
+    zone_t('P2', 1,  3.0_dp, 22.5_dp, 3, 13), &
+    zone_t('M2', 2, 29.0_dp, 22.5_dp, 3, 10), &
+    zone_t('G3', 3, 55.0_dp, 22.5_dp, 3,  8)]
+  integer, parameter  :: zone_count = size(zones)
+  ! Pas entre deux rangées d'une zone le long de Y, en mètres.
+  real(dp), parameter :: row_pitch = 3.0_dp
   ! Jeu entre deux bobines voisines de la taille de la zone, en mètres.
   real(dp), parameter :: cradle_gap = 0.2_dp
   ! Un berceau est une place au SOL. Un creux est une place au SOL+1, entre deux berceaux voisins.
-  integer, parameter  :: cradle_count = zone_count*rows*columns
-  integer, parameter  :: saddle_count = zone_count*rows*(columns - 1)
+  integer, parameter  :: cradle_count = sum(zones%rows*zones%columns)
+  integer, parameter  :: saddle_count = sum(zones%rows*(zones%columns - 1))
+
+  ! --- Les autres zones et les portes ----------------------------------------
+  ! Pour l'instant elles sont seulement décrites et dessinées : rien ne s'y passe encore.
+  ! Une zone rectangulaire : son rôle, son nom affiché, et deux coins opposés en mètres.
+  type :: area_t
+    character(12) :: kind     ! strapping (cerclage), packing (emballage), check (vérification), truck (camion)
+    character(12) :: name
+    real(dp) :: x1, y1, x2, y2
+  end type area_t
+
+  type(area_t), parameter :: areas(*) = [ &
+    area_t('strapping', 'Cerclage',     81.0_dp,  2.0_dp,  93.0_dp,  9.0_dp), &
+    area_t('packing',   'Emballage',    81.0_dp, 11.0_dp,  93.0_dp, 19.0_dp), &
+    area_t('check',     'Verification', 97.0_dp,  2.0_dp, 117.0_dp,  9.0_dp), &
+    area_t('truck',     'C01',          97.0_dp, 11.0_dp, 117.0_dp, 14.5_dp), &
+    area_t('truck',     'C02',          97.0_dp, 16.0_dp, 117.0_dp, 19.5_dp), &
+    area_t('truck',     'C03',          97.0_dp, 21.0_dp, 117.0_dp, 24.5_dp)]
+
+  ! Une porte : son nom, son centre sur le mur (x vaut 0 ou la longueur de la halle) et sa largeur.
+  type :: door_t
+    character(12) :: name
+    real(dp) :: x, y, width
+  end type door_t
+
+  type(door_t), parameter :: doors(*) = [ &
+    door_t('Voie ouest',   0.0_dp, 36.0_dp,  5.0_dp), &
+    door_t('Voie est',   120.0_dp, 36.0_dp,  5.0_dp), &
+    door_t('C01',        120.0_dp, 12.75_dp, 3.5_dp), &
+    door_t('C02',        120.0_dp, 17.75_dp, 3.5_dp), &
+    door_t('C03',        120.0_dp, 22.75_dp, 3.5_dp)]
 
   ! --- Le train -------------------------------------------------------------
   integer, parameter  :: wagon_count = 10

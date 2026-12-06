@@ -66,12 +66,13 @@ function save() {
 // Le même état, dans le format texte que lit le Fortran (voir src/stock.f90).
 function writeFortranState() {
   const lines = [state.train ? '1' : '0', state.wagons.map(code).join(' '), `${state.crane.x} ${state.crane.y}`];
-  // Une rangée par ligne : les berceaux d'abord, les creux ensuite.
-  const perRow = (places, count) => {
-    for (let n = 0; n < places.length; n += count) lines.push(places.slice(n, n + count).map(code).join(' '));
+  // Les berceaux d'abord, les creux ensuite, dix par ligne. Le Fortran lit les valeurs à la suite :
+  // le découpage en lignes ne sert qu'à garder le fichier lisible.
+  const byTen = (places) => {
+    for (let n = 0; n < places.length; n += 10) lines.push(places.slice(n, n + 10).map(code).join(' '));
   };
-  perRow(state.cradles, layout.columns);
-  perRow(state.saddles, layout.columns - 1);
+  byTen(state.cradles);
+  byTen(state.saddles);
   fs.writeFileSync(FORTRAN_FILE, lines.join('\n') + '\n');
 }
 
@@ -87,12 +88,11 @@ function fortran(args) {
 // Le tableau de l'état qui correspond à une sorte de place.
 const placesOf = (kind) => (kind === 'wagon' ? state.wagons : kind === 'cradle' ? state.cradles : state.saddles);
 
-// Le nom d'une place pour l'historique : "zone G, rangée 2, berceau 7" ou "zone G, rangée 2, creux 7-8".
-const ZONE_NAMES = ['', 'P', 'M', 'G'];
+// Le nom d'une place pour l'historique : "zone G1, rangée 2, berceau 7" ou "zone G1, rangée 2, creux 7-8".
 function placeName(kind, index) {
   if (kind === 'wagon') return `wagon ${index}`;
   const [, , zone, row, column] = (kind === 'cradle' ? layout.cradles : layout.saddles)[index - 1];
-  const where = `zone ${ZONE_NAMES[layout.zones[zone - 1].size]}, rangée ${row}`;
+  const where = `zone ${layout.zones[zone - 1].name}, rangée ${row}`;
   return kind === 'cradle' ? `${where}, berceau ${column}` : `${where}, creux ${column}-${column + 1}`;
 }
 
