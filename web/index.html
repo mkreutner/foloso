@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<title>Simulateur de halle</title>
+<title>FoLoSo</title>
 <style>
   body { margin: 0; padding: 18px 20px; background: #1c1c1c; color: #e8e8e8; font: 14px Arial, sans-serif; }
   h1 { font-size: 18px; margin: 0 0 4px; }
@@ -21,7 +21,7 @@
 </style>
 </head>
 <body>
-<h1>Simulateur de halle : un pont, un train, des bobines</h1>
+<h1>FoLoSo - simulateur de halle : un pont, un train, des bobines</h1>
 <p id="consigne">Chargement...</p>
 <div class="barre">
   <button class="action" id="train">Train plein arrive</button>
@@ -40,10 +40,11 @@
 </div>
 <div class="barre"><span>Vue de travée : <b id="nomrangee">-</b></span>
   <label>Rangée <select id="rangee"><option value="auto" selected>suit le pont</option><option value="0">1</option><option value="1">2</option><option value="2">3</option><option value="3">4</option><option value="4">5</option><option value="5">la voie</option></select></label></div>
-<canvas id="travee" width="1200" height="210"></canvas>
+<canvas id="travee" width="1200" height="160"></canvas>
 <p style="margin-top:10px">Hauteur du crochet pendant le mouvement :</p>
 <canvas id="profil" width="1200" height="110"></canvas>
-<p>Bobines : <span style="color:#7fd0a0">&#9679; petite (1 m)</span> &nbsp; <span style="color:#4f86d6">&#9679; moyenne (1,5 m)</span> &nbsp; <span style="color:#b0507a">&#9679; grosse (2 m)</span>. Une bobine ne se pose jamais sur une plus petite qu'elle.</p>
+<p>Bobines couchées sur l'arrondi : <span style="color:#7fd0a0">&#9679; petite (1,4 m)</span> &nbsp; <span style="color:#4f86d6">&#9679; moyenne (2 m)</span> &nbsp; <span style="color:#b0507a">&#9679; grosse (2,6 m)</span>.
+Deux niveaux : au sol dans un berceau, ou au-dessus dans le creux entre deux bobines de la taille de la zone.</p>
 <h2>Historique (<span id="total">0</span> mouvements, les plus récents en premier)</h2>
 <table>
   <thead><tr><th>Heure</th><th>Opération</th><th>Bobine</th><th>Taille</th><th>De</th><th>Vers</th><th>Durée</th></tr></thead>
@@ -61,7 +62,7 @@ const texte = (id, valeur) => { el(id).textContent = valeur; };
 const lire = async (adresse) => (await fetch(adresse)).json();
 
 let plan0 = null;      // géométrie fixe, /api/layout
-let etat = null;       // ce que la page montre : { train, wagons, slots }
+let etat = null;       // ce que la page montre : { train, wagons, cradles, saddles, sizes }
 let file = [];         // mouvements à animer
 let courant = null;    // mouvement en cours
 let rang = 0, nombre = 0;
@@ -74,55 +75,109 @@ let occupe = false;
 
 const copie = (objet) => JSON.parse(JSON.stringify(objet));
 
-// Taille d'une bobine : 1 petite, 2 moyenne, 3 grosse.
+// Taille d'une bobine : 1 petite, 2 moyenne, 3 grosse. Couchée, son diamètre est aussi sa hauteur.
 const tailleDe = (numero) => (etat.sizes && etat.sizes[numero]) || 2;
-const hauteurDe = (numero) => plan0.coilHeights[tailleDe(numero) - 1];
+const diametreDe = (numero) => plan0.coilDiameters[tailleDe(numero) - 1];
+const TEINTES = ['#7fd0a0', '#4f86d6', '#b0507a'];   // petite, moyenne, grosse
+const NOMS_ZONES = ['', 'P - petites', 'M - moyennes', 'G - grosses'];
+
+// Une place est un wagon, un berceau (cradle, au sol) ou un creux (saddle, au-dessus, entre deux berceaux).
+const placesDe = (kind) => (kind === 'wagon' ? etat.wagons : kind === 'cradle' ? etat.cradles : etat.saddles);
+const planDe = (kind) => (kind === 'wagon' ? plan0.wagons : kind === 'cradle' ? plan0.cradles : plan0.saddles);
+const centreDe = (lieu) => planDe(lieu.kind)[lieu.index - 1];
+const bobineDe = (lieu) => (lieu.kind === 'wagon' && !etat.train ? 0 : placesDe(lieu.kind)[lieu.index - 1]);
+const zoneDe = (lieu) => plan0.zones[centreDe(lieu)[2] - 1];
+
+// Le berceau de gauche sous un creux (son rang dans le tableau, à partir de 0). Celui de droite est le suivant.
+function gaucheDe(creux) {
+  const [, , zone, rangee, colonne] = plan0.saddles[creux];
+  return colonne - 1 + plan0.columns * ((rangee - 1) + plan0.rows * (zone - 1));
+}
+
+// Altitude du sommet d'une bobine posée à une place.
+function sommetDe(lieu, numero) {
+  const d = diametreDe(numero);
+  if (lieu.kind === 'wagon') return plan0.wagonHeight + d;
+  if (lieu.kind === 'cradle') return d;
+  // Dans un creux : trois cercles qui se touchent.
+  const zone = zoneDe(lieu), dessous = plan0.coilDiameters[zone.size - 1] / 2;
+  return dessous + Math.sqrt((dessous + d / 2) ** 2 - (zone.pitch / 2) ** 2) + d / 2;
+}
+
+// Toutes les bobines posées, avec leur place. Les creux d'abord : ce sont elles qu'on voit du dessus.
+function* posees() {
+  for (const kind of ['saddle', 'cradle', 'wagon']) {
+    if (kind === 'wagon' && !etat.train) continue;
+    const places = placesDe(kind);
+    for (let n = 0; n < places.length; n++) if (places[n]) yield { kind, index: n + 1, numero: places[n] };
+  }
+}
 
 // Hauteur de ce qui se trouve en (x, y), d'après l'état affiché.
 function hauteurEn(x, y) {
-  const demi = plan0.coilSize / 2;
-  for (let s = 0; s < plan0.slots.length; s++) {
-    const [sx, sy] = plan0.slots[s];
-    if (Math.abs(x - sx) <= demi && Math.abs(y - sy) <= demi) return etat.slots[s].reduce((somme, b) => somme + hauteurDe(b), 0);
-  }
-  if (!etat.train) return 0;
-  for (let w = 0; w < plan0.wagons.length; w++) {
-    const [wx, wy] = plan0.wagons[w];
-    if (etat.wagons[w] && Math.abs(x - wx) <= demi && Math.abs(y - wy) <= demi) return plan0.wagonHeight + hauteurDe(etat.wagons[w]);
-    if (Math.abs(x - wx) <= plan0.wagonLength / 2 && Math.abs(y - wy) <= plan0.wagonWidth / 2) return plan0.wagonHeight;
-  }
-  return 0;
-}
-
-// La place (emplacement ou wagon) qui se trouve sous le point cliqué.
-function lieuEn(x, y) {
-  const demi = plan0.coilSize * 0.75;
-  for (let s = 0; s < plan0.slots.length; s++) {
-    if (Math.abs(x - plan0.slots[s][0]) <= demi && Math.abs(y - plan0.slots[s][1]) <= demi) return { kind: 'slot', index: s + 1 };
+  let h = 0;
+  for (const lieu of posees()) {
+    const [cx, cy] = centreDe(lieu);
+    if (Math.abs(x - cx) <= diametreDe(lieu.numero) / 2 && Math.abs(y - cy) <= plan0.coilWidth / 2) h = Math.max(h, sommetDe(lieu, lieu.numero));
   }
   if (etat.train) {
-    for (let w = 0; w < plan0.wagons.length; w++) {
-      if (Math.abs(x - plan0.wagons[w][0]) <= plan0.wagonLength / 2 && Math.abs(y - plan0.wagons[w][1]) <= plan0.wagonWidth / 2) return { kind: 'wagon', index: w + 1 };
+    for (const [wx, wy] of plan0.wagons) {
+      if (Math.abs(x - wx) <= plan0.wagonLength / 2 && Math.abs(y - wy) <= plan0.wagonWidth / 2) h = Math.max(h, plan0.wagonHeight);
     }
+  }
+  return h;
+}
+
+// La bobine qui se trouve sous le point cliqué. Celle d'un creux passe avant celles du sol.
+function bobineEn(x, y) {
+  for (const lieu of posees()) {
+    const [cx, cy] = centreDe(lieu);
+    if (Math.abs(x - cx) <= diametreDe(lieu.numero) / 2 && Math.abs(y - cy) <= plan0.coilWidth * 0.6) return { kind: lieu.kind, index: lieu.index };
   }
   return null;
 }
 
-const centreDe = (lieu) => (lieu.kind === 'slot' ? plan0.slots[lieu.index - 1] : plan0.wagons[lieu.index - 1]);
-const bobineDe = (lieu) => (lieu.kind === 'slot' ? etat.slots[lieu.index - 1].slice(-1)[0] || 0 : etat.wagons[lieu.index - 1]);
+// Les places où l'on peut espérer poser : un wagon vide, un berceau vide,
+// un creux vide dont les deux berceaux sont occupés. Le Fortran juge le reste (les tailles).
+function* destinations() {
+  if (etat.train) for (let w = 0; w < etat.wagons.length; w++) if (!etat.wagons[w]) yield { kind: 'wagon', index: w + 1 };
+  for (let n = 0; n < etat.cradles.length; n++) if (!etat.cradles[n]) yield { kind: 'cradle', index: n + 1 };
+  for (let n = 0; n < etat.saddles.length; n++) {
+    const g = gaucheDe(n);
+    if (!etat.saddles[n] && etat.cradles[g] && etat.cradles[g + 1]) yield { kind: 'saddle', index: n + 1 };
+  }
+}
 
-function bobine(c, x, y, numero, niveau, etiquette = true, reduction = 1) {
-  const taille = tailleDe(numero);
-  const r = plan0.coilDiameters[taille - 1] / 2 * echelle * reduction;
-  const teintes = ['#7fd0a0', '#4f86d6', '#b0507a'];   // petite, moyenne, grosse
-  c.fillStyle = teintes[taille - 1];
-  c.beginPath(); c.arc(x * echelle, y * echelle, r, 0, 2 * Math.PI); c.fill();
-  c.strokeStyle = '#123'; c.lineWidth = 1; c.stroke();
-  c.fillStyle = '#fff';
-  c.beginPath(); c.arc(x * echelle, y * echelle, r / 3, 0, 2 * Math.PI); c.fill();
-  if (!etiquette) return;
-  c.fillStyle = '#000'; c.font = '11px Arial'; c.textAlign = 'center';
-  c.fillText(numero, x * echelle, y * echelle + plan0.coilSize / 2 * echelle + 12);
+// La destination la plus proche du point cliqué, sur la même rangée.
+function destinationEn(x, y) {
+  let meilleure = null, distance = Infinity;
+  for (const lieu of destinations()) {
+    const [cx, cy] = centreDe(lieu);
+    const portee = lieu.kind === 'wagon' ? plan0.wagonLength / 2 : zoneDe(lieu).pitch / 2;
+    if (Math.abs(y - cy) > plan0.coilWidth * 0.75 || Math.abs(x - cx) > portee) continue;
+    if (Math.abs(x - cx) < distance) { distance = Math.abs(x - cx); meilleure = lieu; }
+  }
+  return meilleure;
+}
+
+// Une bobine vue de dessus : un rectangle, son diamètre le long de X et sa largeur le long de Y.
+// Celle d'un creux est dessinée plus courte et cernée de noir, pour laisser voir celles du dessous.
+function bobine(c, x, y, numero, dessus = false) {
+  const l = diametreDe(numero) * echelle, h = plan0.coilWidth * echelle * (dessus ? 0.7 : 1);
+  const gauche = x * echelle - l / 2, haut = y * echelle - h / 2;
+  c.fillStyle = TEINTES[tailleDe(numero) - 1];
+  c.fillRect(gauche, haut, l, h);
+  c.fillStyle = dessus ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.35)';
+  if (dessus) c.fillRect(gauche, haut, l, h);         // plus claire : elle est au-dessus
+  else c.fillRect(gauche + l * 0.3, haut, l * 0.25, h);   // un reflet : la bobine est ronde
+  c.strokeStyle = dessus ? '#000' : '#123'; c.lineWidth = dessus ? 2 : 1;
+  c.strokeRect(gauche, haut, l, h);
+  // Le numéro, écrit de bas en haut pour tenir dans la bobine.
+  c.save();
+  c.translate(x * echelle, y * echelle); c.rotate(-Math.PI / 2);
+  c.fillStyle = '#000'; c.font = '9px Arial'; c.textAlign = 'center';
+  c.fillText(numero, 0, 3);
+  c.restore();
 }
 
 function positionA(t) {
@@ -144,28 +199,28 @@ function dessinerPlan(crochet) {
   ctx.fillRect(0, (wy - 2.4) * echelle, plan.width, 4.8 * echelle);
   ctx.strokeStyle = '#7a6a50'; ctx.lineWidth = 2;
   for (const d of [-1, 1]) { ctx.beginPath(); ctx.moveTo(0, (wy + d) * echelle); ctx.lineTo(plan.width, (wy + d) * echelle); ctx.stroke(); }
-  // Les emplacements.
-  const cote = plan0.coilSize * 1.6 * echelle;
-  plan0.slots.forEach(([x, y], s) => {
-    ctx.strokeStyle = '#bbb'; ctx.lineWidth = 1;
-    ctx.strokeRect(x * echelle - cote / 2, y * echelle - cote / 2, cote, cote);
-    const pile = etat.slots[s];
-    if (pile.length) {
-      // Toute la pile, du bas vers le haut, bien centrée comme dans la réalité.
-      // Chaque niveau est dessiné un peu plus petit que celui du dessous, pour qu'on voie les anneaux
-      // même quand deux bobines ont la même taille. La couleur dit la vraie taille.
-      pile.forEach((b, n) => bobine(ctx, x, y, b, n + 1, false, 1 - 0.14 * n));
-      ctx.fillStyle = '#000'; ctx.font = '11px Arial'; ctx.textAlign = 'center';
-      ctx.fillText(pile[pile.length - 1], x * echelle, y * echelle + plan0.coilSize / 2 * echelle + 12);
-      if (pile.length > 1) { ctx.fillStyle = '#c00'; ctx.font = 'bold 12px Arial'; ctx.fillText('x' + pile.length, x * echelle + cote / 2 + 8, y * echelle - cote / 2 + 10); }
-    }
-  });
+  // Les zones de rangement et leurs berceaux.
+  const rangees = RANGEES();
+  for (const zone of plan0.zones) {
+    ctx.fillStyle = 'rgba(0,0,0,0.05)';
+    ctx.fillRect(zone.start * echelle, (rangees[0] - 2) * echelle, (zone.end - zone.start) * echelle, (rangees[rangees.length - 1] - rangees[0] + 4) * echelle);
+    ctx.fillStyle = '#555'; ctx.font = 'bold 12px Arial'; ctx.textAlign = 'left';
+    ctx.fillText('Zone ' + NOMS_ZONES[zone.size], zone.start * echelle, (rangees[0] - 2) * echelle - 4);
+  }
+  ctx.strokeStyle = '#bbb'; ctx.lineWidth = 1;
+  for (const [x, y, z] of plan0.cradles) {
+    const l = plan0.coilDiameters[plan0.zones[z - 1].size - 1] * echelle, h = plan0.coilWidth * echelle;
+    ctx.strokeRect(x * echelle - l / 2, y * echelle - h / 2, l, h);
+  }
+  // Les bobines : celles du sol, puis celles des creux par-dessus.
+  etat.cradles.forEach((b, n) => { if (b) bobine(ctx, plan0.cradles[n][0], plan0.cradles[n][1], b); });
+  etat.saddles.forEach((b, n) => { if (b) bobine(ctx, plan0.saddles[n][0], plan0.saddles[n][1], b, true); });
   // Le train.
   if (etat.train) {
     plan0.wagons.forEach(([x, y], w) => {
       ctx.fillStyle = '#6b5a45';
       ctx.fillRect((x - plan0.wagonLength / 2) * echelle, (y - plan0.wagonWidth / 2) * echelle, plan0.wagonLength * echelle, plan0.wagonWidth * echelle);
-      if (etat.wagons[w]) bobine(ctx, x, y, etat.wagons[w], 1);
+      if (etat.wagons[w]) bobine(ctx, x, y, etat.wagons[w]);
     });
   }
   if (courant) {
@@ -175,9 +230,16 @@ function dessinerPlan(crochet) {
     ctx.stroke();
   }
   if (choix) {
+    // La bobine choisie, et un point vert sur chaque place où l'on peut espérer la poser.
     const [x, y] = centreDe(choix);
-    ctx.strokeStyle = '#e0188c'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.arc(x * echelle, y * echelle, plan0.coilSize * echelle * 0.8, 0, 2 * Math.PI); ctx.stroke();
+    const l = diametreDe(bobineDe(choix)) * echelle + 8, h = plan0.coilWidth * echelle + 8;
+    ctx.strokeStyle = '#e0188c'; ctx.lineWidth = 3;
+    ctx.strokeRect(x * echelle - l / 2, y * echelle - h / 2, l, h);
+    ctx.fillStyle = '#1a9a3a';
+    for (const lieu of destinations()) {
+      const [dx, dy] = centreDe(lieu);
+      ctx.beginPath(); ctx.arc(dx * echelle, dy * echelle, lieu.kind === 'saddle' ? 3 : 4, 0, 2 * Math.PI); ctx.fill();
+    }
   }
   if (depart) { ctx.fillStyle = '#2e9e3f'; ctx.beginPath(); ctx.arc(depart.x * echelle, depart.y * echelle, 7, 0, 2 * Math.PI); ctx.fill(); }
   if (crochet) {
@@ -185,18 +247,20 @@ function dessinerPlan(crochet) {
     ctx.fillStyle = 'rgba(240,160,0,0.5)';
     ctx.fillRect(x - 8, 0, 16, plan.height);
     ctx.strokeStyle = '#a06800'; ctx.lineWidth = 1; ctx.strokeRect(x - 8, 0, 16, plan.height);
-    if (portee) bobine(ctx, crochet[0], crochet[1], portee, 1);
+    if (portee) bobine(ctx, crochet[0], crochet[1], portee);
     ctx.strokeStyle = '#000'; ctx.lineWidth = 3; ctx.strokeRect(x - 14, y - 14, 28, 28);
     ctx.strokeStyle = '#f0a000'; ctx.lineWidth = 2; ctx.strokeRect(x - 14, y - 14, 28, 28);
   }
   dessinerTravee(crochet);
 }
 
-// Vue de travée : une rangée vue de côté, alignée sur le plan. Les piles en élévation, le pont au-dessus.
-const RANGEES = () => [...new Set(plan0.slots.map((p) => p[1]))];
+// Vue de travée : une rangée vue de côté, alignée sur le plan. Les bobines sont des cercles :
+// celles du sol dans leurs berceaux, celles du dessus dans les creux. Le pont est au-dessus.
+const RANGEES = () => [...new Set(plan0.cradles.map((p) => p[1]))];
 function dessinerTravee(crochet) {
   const haut = travee.height - 22;
-  const Z = (z) => haut - (haut - 14) * z / plan0.top;
+  const pas = echelle;                           // même échelle en hauteur qu'en largeur : les cercles restent ronds
+  const Z = (z) => haut - pas * z;
   tctx.fillStyle = '#f4f4f4';
   tctx.fillRect(0, 0, travee.width, travee.height);
   const pont = crochet || [etat.crane.x, etat.crane.y, null];
@@ -206,16 +270,15 @@ function dessinerTravee(crochet) {
     ? lignes.reduce((a, b) => (Math.abs(b - pont[1]) < Math.abs(a - pont[1]) ? b : a))
     : lignes[Number(el('rangee').value)];
   texte('nomrangee', y0 === voie ? 'la voie' : 'rangée ' + (RANGEES().indexOf(y0) + 1));
-  const teintes = ['#7fd0a0', '#4f86d6', '#b0507a'];
-  const rectangle = (x, bas, numero) => {
-    const t = tailleDe(numero), l = plan0.coilDiameters[t - 1] * echelle, h = hauteurDe(numero);
-    tctx.fillStyle = teintes[t - 1];
-    tctx.fillRect(x * echelle - l / 2, Z(bas + h), l, Z(bas) - Z(bas + h));
-    tctx.strokeStyle = '#123'; tctx.lineWidth = 1;
-    tctx.strokeRect(x * echelle - l / 2, Z(bas + h), l, Z(bas) - Z(bas + h));
-    tctx.fillStyle = '#fff'; tctx.font = '10px Arial'; tctx.textAlign = 'center';
-    tctx.fillText(numero, x * echelle, (Z(bas) + Z(bas + h)) / 2 + 3);
-    return bas + h;
+  // Une bobine vue de côté : un cercle dont on donne le centre en x et l'altitude du sommet.
+  const cercle = (x, sommet, numero) => {
+    const r = diametreDe(numero) / 2;
+    tctx.fillStyle = TEINTES[tailleDe(numero) - 1];
+    tctx.beginPath(); tctx.ellipse(x * echelle, Z(sommet - r), r * echelle, r * pas, 0, 0, 2 * Math.PI); tctx.fill();
+    tctx.strokeStyle = '#123'; tctx.lineWidth = 1; tctx.stroke();
+    tctx.fillStyle = '#fff';
+    tctx.beginPath(); tctx.ellipse(x * echelle, Z(sommet - r), r * echelle / 3, r * pas / 3, 0, 0, 2 * Math.PI); tctx.fill();
+    tctx.stroke();
   };
   // Le sol, et une graduation tous les 3 m.
   tctx.strokeStyle = '#ddd'; tctx.fillStyle = '#888'; tctx.font = '10px Arial'; tctx.textAlign = 'left';
@@ -226,15 +289,20 @@ function dessinerTravee(crochet) {
     if (etat.train) plan0.wagons.forEach(([x], w) => {
       tctx.fillStyle = '#6b5a45';
       tctx.fillRect((x - plan0.wagonLength / 2) * echelle, Z(plan0.wagonHeight), plan0.wagonLength * echelle, Z(0) - Z(plan0.wagonHeight));
-      if (etat.wagons[w]) rectangle(x, plan0.wagonHeight, etat.wagons[w]);
+      if (etat.wagons[w]) cercle(x, sommetDe({ kind: 'wagon', index: w + 1 }, etat.wagons[w]), etat.wagons[w]);
     });
   } else {
-    plan0.slots.forEach(([x, y], s) => {
-      if (y !== y0) return;
+    for (const zone of plan0.zones) {
       tctx.fillStyle = '#888'; tctx.font = '10px Arial'; tctx.textAlign = 'center';
-      tctx.fillText(s + 1, x * echelle, haut + 14);
-      let bas = 0;
-      etat.slots[s].forEach((b) => { bas = rectangle(x, bas, b); });
+      tctx.fillText('Zone ' + NOMS_ZONES[zone.size], (zone.start + zone.end) / 2 * echelle, haut + 16);
+      tctx.fillStyle = '#bbb';
+      tctx.fillRect(zone.start * echelle, Z(0) + 1, (zone.end - zone.start) * echelle, 3);
+    }
+    plan0.cradles.forEach(([x, y], n) => {
+      if (y === y0 && etat.cradles[n]) cercle(x, sommetDe({ kind: 'cradle', index: n + 1 }, etat.cradles[n]), etat.cradles[n]);
+    });
+    plan0.saddles.forEach(([x, y], n) => {
+      if (y === y0 && etat.saddles[n]) cercle(x, sommetDe({ kind: 'saddle', index: n + 1 }, etat.saddles[n]), etat.saddles[n]);
     });
   }
   // Le pont : la poutre en haut, le chariot, le câble, le crochet et sa charge.
@@ -245,7 +313,7 @@ function dessinerTravee(crochet) {
   if (pont[2] !== null) {
     tctx.strokeStyle = '#333'; tctx.lineWidth = 1;
     tctx.beginPath(); tctx.moveTo(pont[0] * echelle, 11); tctx.lineTo(pont[0] * echelle, Z(pont[2])); tctx.stroke();
-    if (portee) rectangle(pont[0], pont[2] - hauteurDe(portee), portee);
+    if (portee) cercle(pont[0], pont[2], portee);
     tctx.fillStyle = '#000';
     tctx.fillRect(pont[0] * echelle - 5, Z(pont[2]) - 3, 10, 5);
   }
@@ -275,20 +343,20 @@ function dessinerProfil(crochet) {
 }
 
 function compteurs() {
-  texte('halle', etat.slots.reduce((somme, pile) => somme + pile.length, 0) + ' bobines');
+  texte('halle', etat.cradles.concat(etat.saddles).filter((b) => b).length + ' bobines');
   texte('surtrain', etat.train ? etat.wagons.filter((b) => b).length + ' bobines' : 'pas de train');
 }
 
 // La prise : la bobine quitte sa place et passe sous le crochet.
 function prendre(m) {
   if (!m.coil) return;
-  if (m.fromKind === 'wagon') etat.wagons[m.from - 1] = 0; else etat.slots[m.from - 1].pop();
+  placesDe(m.fromKind)[m.from - 1] = 0;
   portee = m.coil;
 }
 
 function poser(m) {
   if (!m.coil) return;
-  if (m.toKind === 'wagon') etat.wagons[m.to - 1] = m.coil; else etat.slots[m.to - 1].push(m.coil);
+  placesDe(m.toKind)[m.to - 1] = m.coil;
   portee = null;
 }
 
@@ -379,25 +447,27 @@ plan.addEventListener('click', async (evenement) => {
   if (occupe || !plan0) return;
   const cadre = plan.getBoundingClientRect();
   const point = { x: (evenement.clientX - cadre.left) * plan.width / cadre.width / echelle, y: (evenement.clientY - cadre.top) * plan.height / cadre.height / echelle };
-  const lieu = lieuEn(point.x, point.y);
+  const lieu = bobineEn(point.x, point.y);
 
   if (choix) {
+    // Une bobine est choisie : ce clic dit où la poser. Un clic sur elle-même, ou dans le vide, annule.
     const source = choix;
+    const cible = destinationEn(point.x, point.y) || lieu;
     choix = null;
-    if (!lieu || (lieu.kind === source.kind && lieu.index === source.index)) {
+    if (!cible || (cible.kind === source.kind && cible.index === source.index)) {
       dessinerPlan(null);
       texte('consigne', 'Choix annulé.');
       return;
     }
-    operation(`/api/move?fromKind=${source.kind}&from=${source.index}&toKind=${lieu.kind}&to=${lieu.index}`, 'Calcul du mouvement...');
+    operation(`/api/move?fromKind=${source.kind}&from=${source.index}&toKind=${cible.kind}&to=${cible.index}`, 'Calcul du mouvement...');
     return;
   }
 
-  if (!depart && lieu && bobineDe(lieu)) {
+  if (!depart && lieu) {
     choix = lieu;
     courant = null;
     dessinerPlan(null);
-    texte('consigne', `Bobine ${bobineDe(lieu)} choisie. Clique l'emplacement ou le wagon où la poser. Un clic ailleurs annule.`);
+    texte('consigne', `Bobine ${bobineDe(lieu)} choisie. Clique un point vert pour la poser : berceau, creux ou wagon. Un clic ailleurs annule.`);
     return;
   }
 

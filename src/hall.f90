@@ -15,6 +15,7 @@ module hall
     procedure :: init
     procedure :: add_pile
     procedure :: set_block
+    procedure :: raise_block
     procedure :: clear
     procedure :: is_free
     procedure :: cell
@@ -65,6 +66,20 @@ contains
     if (i1 > i2 .or. j1 > j2) return
     self%height(i1:i2, j1:j2) = h
   end subroutine set_block
+
+  ! Comme set_block, mais ne fait que monter : la hauteur déjà là est gardée si elle est plus grande.
+  subroutine raise_block(self, x, y, dx, dy, h)
+    class(hall_t), intent(inout) :: self
+    real(dp), intent(in) :: x, y, dx, dy, h
+    integer :: i1, i2, j1, j2
+
+    i1 = max(1, floor((x - dx/2)/self%step) + 1)
+    i2 = min(self%nx, ceiling((x + dx/2)/self%step))
+    j1 = max(1, floor((y - dy/2)/self%step) + 1)
+    j2 = min(self%ny, ceiling((y + dy/2)/self%step))
+    if (i1 > i2 .or. j1 > j2) return
+    self%height(i1:i2, j1:j2) = max(self%height(i1:i2, j1:j2), h)
+  end subroutine raise_block
 
   ! Vide la halle.
   subroutine clear(self)
