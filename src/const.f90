@@ -62,7 +62,7 @@ module const
   integer, parameter  :: saddle_count = sum(zones%rows*(zones%columns - 1))
 
   ! --- Les autres zones et les portes ----------------------------------------
-  ! La vérification, les camions et les portes sont seulement décrits et dessinés pour l'instant.
+  ! Les camions et les portes sont seulement décrits et dessinés pour l'instant.
   ! Une zone rectangulaire : son rôle, son nom affiché, et deux coins opposés en mètres.
   type :: area_t
     character(12) :: kind     ! strapping (cerclage), packing (emballage), check (vérification), truck (camion)
@@ -80,8 +80,9 @@ module const
 
   ! Les postes de traitement : une bobine s'y pose au sol, rien ne s'empile dessus.
   ! Poser une bobine sur un poste de cerclage la cercle ; sur un poste d'emballage, l'emballe.
+  ! Un poste de vérification ne change rien à la bobine : c'est un humain qui vient la contrôler.
   type :: post_t
-    character(12) :: kind     ! strapping (cerclage) ou packing (emballage)
+    character(12) :: kind     ! strapping (cerclage), packing (emballage) ou check (vérification)
     real(dp) :: x, y          ! centre du poste, en mètres
   end type post_t
 
@@ -89,7 +90,9 @@ module const
     post_t('strapping', 83.5_dp,  3.5_dp), post_t('strapping', 87.0_dp,  3.5_dp), post_t('strapping', 90.5_dp,  3.5_dp), &
     post_t('strapping', 83.5_dp,  6.5_dp), post_t('strapping', 87.0_dp,  6.5_dp), post_t('strapping', 90.5_dp,  6.5_dp), &
     post_t('packing',   83.5_dp, 12.5_dp), post_t('packing',   87.0_dp, 12.5_dp), post_t('packing',   90.5_dp, 12.5_dp), &
-    post_t('packing',   83.5_dp, 15.5_dp), post_t('packing',   87.0_dp, 15.5_dp), post_t('packing',   90.5_dp, 15.5_dp)]
+    post_t('packing',   83.5_dp, 15.5_dp), post_t('packing',   87.0_dp, 15.5_dp), post_t('packing',   90.5_dp, 15.5_dp), &
+    post_t('check',    102.0_dp,  3.5_dp), post_t('check',    112.0_dp,  3.5_dp), &
+    post_t('check',    102.0_dp,  6.5_dp), post_t('check',    112.0_dp,  6.5_dp)]
   integer, parameter :: post_count = size(posts)
 
   ! L'état d'une bobine. L'ordre est imposé : brute, puis cerclée, puis emballée.
@@ -106,7 +109,14 @@ module const
     door_t('Voie est',   120.0_dp, 36.0_dp,  5.0_dp), &
     door_t('C01',        120.0_dp, 12.75_dp, 3.5_dp), &
     door_t('C02',        120.0_dp, 17.75_dp, 3.5_dp), &
-    door_t('C03',        120.0_dp, 22.75_dp, 3.5_dp)]
+    door_t('C03',        120.0_dp, 22.75_dp, 3.5_dp), &
+    door_t('Pietons',      0.0_dp, 19.5_dp,  1.5_dp)]
+
+  ! --- Les zones fermées ----------------------------------------------------
+  ! Quand un humain travaille dans une zone, elle est fermée : le pont ne la survole pas,
+  ! à aucune hauteur, et rien ne s'y prend ni ne s'y pose. Le serveur dit lesquelles.
+  ! Nombre de zones fermées qu'on sait lire en même temps.
+  integer, parameter :: max_closed = 10
 
   ! --- Le train -------------------------------------------------------------
   integer, parameter  :: wagon_count = 10

@@ -19,7 +19,8 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 - **Bobines.** Trois tailles : petite (1,4 m de diamètre), moyenne (2 m), grosse (2,6 m). Elles sont couchées sur l'arrondi.
 - **Zones de rangement.** Sept zones, chacune prévue pour une taille. 219 berceaux au sol.
 - **Deux niveaux.** Une bobine peut se poser dans le creux entre deux bobines du sol, si celles-ci sont de la taille de la zone. Une bobine qui en porte une autre ne se prend pas.
-- **Cerclage et emballage.** Douze postes. Une bobine est cerclée, puis emballée, dans cet ordre. Seule une bobine emballée part sur le train.
+- **Cerclage et emballage.** Douze postes, plus quatre postes de vérification. Une bobine est cerclée, puis emballée, dans cet ordre. Seule une bobine emballée part sur le train.
+- **Vérification par un humain.** Un bonhomme entre par la porte piétonne, marche jusqu'à la zone choisie et vérifie ses bobines. Tant qu'il y est, la zone est fermée : le pont la contourne, et rien ne s'y prend ni ne s'y pose.
 - **Mouvements à la main.** Un clic sur une bobine, un clic sur sa destination. Le programme refuse ce que les règles interdisent, et dit pourquoi.
 - **Vues.** Le plan vu de dessus, une vue de travée (une rangée vue de côté), la hauteur du crochet pendant le mouvement.
 - **Historique.** Chaque mouvement est noté. L'état de la halle est gardé sur disque d'un lancement à l'autre.
@@ -28,10 +29,12 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 
 ![Un déchargement : le pont range une grosse bobine, des bobines emballées attendent en stock](docs/capture-dechargement.png)
 
+![Un humain travaille dans la zone M2, fermée et hachurée en rouge : le pont la contourne pour décharger](docs/capture-contournement.png)
+
 ## Ce qui vient
 
 - La durée des traitements, avec une horloge de simulation.
-- La zone de vérification : un humain entre, la zone est fermée au survol du pont.
+- Plusieurs humains, dans plusieurs zones à la fois.
 - Les camions, sur trois places, pour les départs vers un client ou un autre site.
 - Les portes : ouvertes ou fermées, et leur pilotage.
 - Les chemins piétons, interdits de survol.
@@ -78,11 +81,11 @@ Le Fortran calcule, le serveur garde l'état, la page dessine.
 | `src/hall.f90` | La grille 3D de la halle et la carte des hauteurs |
 | `src/heap.f90` | Un tas binaire, pour la recherche de trajet |
 | `src/astar.f90` | La recherche du trajet le plus rapide |
-| `src/stock.f90` | Les places (wagons, berceaux, creux, postes) et les règles de prise et de pose |
+| `src/stock.f90` | Les places (wagons, berceaux, creux, postes), les zones fermées et les règles de prise et de pose |
 | `src/planner.f90` | Les mouvements : décharger, préparer, charger, mouvement à la main |
 | `src/json.f90` | L'écriture des nombres en JSON |
 | `src/main.f90` | La lecture de la ligne de commande |
-| `server.js` | Le serveur : état, historique, appel du programme Fortran |
+| `server.js` | Le serveur : état, historique, humain en halle, appel du programme Fortran |
 | `web/index.html` | La page, en un seul fichier et sans framework |
 | `justfile` | Les commandes du projet |
 
