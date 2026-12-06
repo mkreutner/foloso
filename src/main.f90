@@ -3,7 +3,8 @@
 !   pont layout                          la géométrie de la halle, en JSON
 !   pont unload <état>                   décharge le train dans la halle
 !   pont load <état>                     charge le train depuis la halle
-!   pont move <état> <de> n <vers> m     une bobine choisie : de et vers valent wagon, cradle ou saddle
+!   pont prepare <état>                  cerclage puis emballage des plus anciennes bobines brutes
+!   pont move <état> <de> n <vers> m     une bobine choisie : de et vers valent wagon, cradle, saddle ou post
 !   pont path <état> x1 y1 x2 y2         un trajet à vide entre deux points
 !
 ! <état> est le fichier texte décrit dans stock.f90. Toutes les réponses sont en JSON.
@@ -12,7 +13,7 @@ program pont
   use const, only: hall_length, hall_width, hall_top, cell_step, empty_margin, speed => crane_speed
   use hall, only: hall_t
   use stock, only: stock_t
-  use planner, only: plan_unload, plan_load, plan_move, plan_single, print_layout
+  use planner, only: plan_unload, plan_load, plan_prepare, plan_move, plan_single, print_layout
   use json, only: print_error
   implicit none
 
@@ -50,12 +51,14 @@ program pont
     call plan_unload(h, st, speed)
   case ('load')
     call plan_load(h, st, speed)
+  case ('prepare')
+    call plan_prepare(h, st, speed)
   case ('move')
     call read_move(from_kind, from, to_kind, to, ok)
     if (ok) then
       call plan_move(h, st, speed, trim(from_kind), from, trim(to_kind), to)
     else
-      call print_error('Il faut : move <etat> <wagon|cradle|saddle> n <wagon|cradle|saddle> m.')
+      call print_error('Il faut : move <etat> <wagon|cradle|saddle|post> n <wagon|cradle|saddle|post> m.')
     end if
   case ('path')
     call read_numbers(values, ok)
@@ -97,7 +100,7 @@ contains
   pure function is_kind(word) result(yes)
     character(*), intent(in) :: word
     logical :: yes
-    yes = word == 'wagon' .or. word == 'cradle' .or. word == 'saddle'
+    yes = word == 'wagon' .or. word == 'cradle' .or. word == 'saddle' .or. word == 'post'
   end function is_kind
 
   subroutine read_numbers(values, ok)

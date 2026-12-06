@@ -62,7 +62,7 @@ module const
   integer, parameter  :: saddle_count = sum(zones%rows*(zones%columns - 1))
 
   ! --- Les autres zones et les portes ----------------------------------------
-  ! Pour l'instant elles sont seulement décrites et dessinées : rien ne s'y passe encore.
+  ! La vérification, les camions et les portes sont seulement décrits et dessinés pour l'instant.
   ! Une zone rectangulaire : son rôle, son nom affiché, et deux coins opposés en mètres.
   type :: area_t
     character(12) :: kind     ! strapping (cerclage), packing (emballage), check (vérification), truck (camion)
@@ -77,6 +77,23 @@ module const
     area_t('truck',     'C01',          97.0_dp, 11.0_dp, 117.0_dp, 14.5_dp), &
     area_t('truck',     'C02',          97.0_dp, 16.0_dp, 117.0_dp, 19.5_dp), &
     area_t('truck',     'C03',          97.0_dp, 21.0_dp, 117.0_dp, 24.5_dp)]
+
+  ! Les postes de traitement : une bobine s'y pose au sol, rien ne s'empile dessus.
+  ! Poser une bobine sur un poste de cerclage la cercle ; sur un poste d'emballage, l'emballe.
+  type :: post_t
+    character(12) :: kind     ! strapping (cerclage) ou packing (emballage)
+    real(dp) :: x, y          ! centre du poste, en mètres
+  end type post_t
+
+  type(post_t), parameter :: posts(*) = [ &
+    post_t('strapping', 83.5_dp,  3.5_dp), post_t('strapping', 87.0_dp,  3.5_dp), post_t('strapping', 90.5_dp,  3.5_dp), &
+    post_t('strapping', 83.5_dp,  6.5_dp), post_t('strapping', 87.0_dp,  6.5_dp), post_t('strapping', 90.5_dp,  6.5_dp), &
+    post_t('packing',   83.5_dp, 12.5_dp), post_t('packing',   87.0_dp, 12.5_dp), post_t('packing',   90.5_dp, 12.5_dp), &
+    post_t('packing',   83.5_dp, 15.5_dp), post_t('packing',   87.0_dp, 15.5_dp), post_t('packing',   90.5_dp, 15.5_dp)]
+  integer, parameter :: post_count = size(posts)
+
+  ! L'état d'une bobine. L'ordre est imposé : brute, puis cerclée, puis emballée.
+  integer, parameter :: status_raw = 0, status_strapped = 1, status_packed = 2
 
   ! Une porte : son nom, son centre sur le mur (x vaut 0 ou la longueur de la halle) et sa largeur.
   type :: door_t
