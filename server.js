@@ -24,18 +24,21 @@ try {
   console.error('Compile-le d\'abord : just build');
   process.exit(1);
 }
-const WAGONS = layout.wagons.length, CRADLES = layout.cradles.length, SADDLES = layout.saddles.length;
-const KINDS = ['wagon', 'cradle', 'saddle'];   // un wagon, un berceau (au sol), un creux (au sol + 1)
+const WAGONS = layout.wagons.length, CRADLES = layout.cradles.length, SADDLES = layout.saddles.length, POSTS = layout.posts.length;
+// Un wagon, un berceau (au sol), un creux (au sol + 1), un poste de cerclage ou d'emballage.
+const KINDS = ['wagon', 'cradle', 'saddle', 'post'];
 
-// Une place en halle est un berceau ou un creux. Chacune porte une bobine, ou 0.
+// Une place en halle est un berceau, un creux ou un poste. Chacune porte une bobine, ou 0.
 const emptyState = () => ({
   nextCoil: 1,
   train: false,
   wagons: Array(WAGONS).fill(0),
   cradles: Array(CRADLES).fill(0),
   saddles: Array(SADDLES).fill(0),
+  posts: Array(POSTS).fill(0),
   crane: { x: 4, y: 4 },
   sizes: {},            // taille de chaque bobine : 1 petite, 2 moyenne, 3 grosse
+  status: {},           // état de chaque bobine : absent ou 0 brute, 1 cerclée, 2 emballée
 });
 
 function readJson(file, fallback) {
@@ -52,10 +55,15 @@ if (!Array.isArray(state.cradles) || state.cradles.length !== CRADLES
   state = emptyState();
   history = [];
 }
+// Un état d'avant les postes reste lisible : les postes sont vides et toutes les bobines sont brutes.
+if (!Array.isArray(state.posts) || state.posts.length !== POSTS) state.posts = Array(POSTS).fill(0);
+if (!state.status) state.status = {};
 const SIZE_NAMES = ['', 'petite', 'moyenne', 'grosse'];
 const sizeOf = (coil) => state.sizes[coil] || 2;
-// Pour le Fortran, une bobine s'écrit numéro x 10 + taille.
-const code = (coil) => (coil ? coil * 10 + sizeOf(coil) : 0);
+const STATUS_NAMES = ['brute', 'cerclée', 'emballée'];
+const statusOf = (coil) => state.status[coil] || 0;
+// Pour le Fortran, une bobine s'écrit numéro x 100 + état x 10 + taille.
+const code = (coil) => (coil ? coil * 100 + statusOf(coil) * 10 + sizeOf(coil) : 0);
 let busy = false;
 
 function save() {
@@ -66,13 +74,14 @@ function save() {
 // Le même état, dans le format texte que lit le Fortran (voir src/stock.f90).
 function writeFortranState() {
   const lines = [state.train ? '1' : '0', state.wagons.map(code).join(' '), `${state.crane.x} ${state.crane.y}`];
-  // Les berceaux d'abord, les creux ensuite, dix par ligne. Le Fortran lit les valeurs à la suite :
+  // Les berceaux d'abord, puis les creux, puis les postes, dix par ligne. Le Fortran lit les valeurs à la suite :
   // le découpage en lignes ne sert qu'à garder le fichier lisible.
   const byTen = (places) => {
     for (let n = 0; n < places.length; n += 10) lines.push(places.slice(n, n + 10).map(code).join(' '));
   };
   byTen(state.cradles);
   byTen(state.saddles);
+  byTen(state.posts);
   fs.writeFileSync(FORTRAN_FILE, lines.join('\n') + '\n');
 }
 
@@ -86,11 +95,17 @@ function fortran(args) {
 }
 
 // Le tableau de l'état qui correspond à une sorte de place.
-const placesOf = (kind) => (kind === 'wagon' ? state.wagons : kind === 'cradle' ? state.cradles : state.saddles);
+const placesOf = (kind) => ({ wagon: state.wagons, cradle: state.cradles, saddle: state.saddles, post: state.posts }[kind]);
 
 // Le nom d'une place pour l'historique : "zone G1, rangée 2, berceau 7" ou "zone G1, rangée 2, creux 7-8".
 function placeName(kind, index) {
   if (kind === 'wagon') return `wagon ${index}`;
+  if (kind === 'post') {
+    // Le rang du poste parmi ceux de sa sorte : "cerclage, poste 2".
+    const sort = layout.posts[index - 1][2];
+    const rank = layout.posts.slice(0, index).filter((post) => post[2] === sort).length;
+    return `${sort === 'packing' ? 'emballage' : 'cerclage'}, poste ${rank}`;
+  }
   const [, , zone, row, column] = (kind === 'cradle' ? layout.cradles : layout.saddles)[index - 1];
   const where = `zone ${layout.zones[zone - 1].name}, rangée ${row}`;
   return kind === 'cradle' ? `${where}, berceau ${column}` : `${where}, creux ${column}-${column + 1}`;
@@ -101,6 +116,7 @@ function apply(moves, operation) {
   for (const move of moves) {
     placesOf(move.fromKind)[move.from - 1] = 0;
     placesOf(move.toKind)[move.to - 1] = move.coil;
+    state.status[move.coil] = move.status;
     const last = move.points[move.points.length - 1];
     state.crane = { x: last[0], y: last[1] };
     history.push({
@@ -108,6 +124,7 @@ function apply(moves, operation) {
       operation,
       coil: move.coil,
       size: SIZE_NAMES[sizeOf(move.coil)],
+      status: STATUS_NAMES[move.status],
       from: placeName(move.fromKind, move.from),
       to: placeName(move.toKind, move.to),
       seconds: Math.round(move.time),
@@ -115,13 +132,21 @@ function apply(moves, operation) {
   }
 }
 
-const LABELS = { unload: 'Déchargement', load: 'Chargement', move: 'Manuel' };
+const LABELS = { unload: 'Déchargement', load: 'Chargement', prepare: 'Préparation', move: 'Manuel' };
+
+// Ce qu'on répond quand le Fortran ne trouve aucun mouvement à faire.
+const NOTHING = {
+  unload: 'Aucune place en halle pour ces bobines.',
+  load: 'Aucune bobine emballée à charger. Utilise "Préparer" d\'abord.',
+  prepare: 'Aucune bobine brute à préparer, ou aucun poste libre.',
+};
 
 async function operation(name, extra = []) {
   const before = JSON.parse(JSON.stringify(state));
   writeFortranState();
   const result = await fortran([name, FORTRAN_FILE, ...extra]);
   if (!result.ok) return result;
+  if (result.moves.length === 0) return { ok: false, reason: NOTHING[name] || 'Rien à faire.', state };
   apply(result.moves, LABELS[name]);
   save();
   return { ok: true, before, moves: result.moves, state };
@@ -154,7 +179,7 @@ const server = http.createServer(async (request, response) => {
   }
 
   // Les routes qui changent l'état : une seule à la fois.
-  if (['/api/train', '/api/unload', '/api/load', '/api/move', '/api/reset'].includes(route)) {
+  if (['/api/train', '/api/unload', '/api/load', '/api/prepare', '/api/move', '/api/reset'].includes(route)) {
     if (busy) { send(response, 409, { ok: false, reason: 'Un calcul est deja en cours.' }); return; }
     busy = true;
     try {
@@ -182,13 +207,15 @@ const server = http.createServer(async (request, response) => {
         } else {
           send(response, 200, await operation('move', [fromKind, String(from), toKind, String(to)]));
         }
+      } else if (route === '/api/prepare') {
+        send(response, 200, await operation('prepare'));
       } else if (route === '/api/unload') {
         if (!state.train || state.wagons.every((coil) => coil === 0)) send(response, 200, { ok: false, reason: 'Aucun train plein sur la voie.' });
         else send(response, 200, await operation('unload'));
       } else {
         // Charger : s'il n'y a pas de wagon vide sur la voie, un train vide arrive.
         if (!state.train || state.wagons.every((coil) => coil !== 0)) { state.train = true; state.wagons = state.wagons.map(() => 0); }
-        if (state.cradles.every((coil) => coil === 0)) { save(); send(response, 200, { ok: false, reason: 'La halle est vide.', state }); }
+        if (state.cradles.concat(state.posts).every((coil) => coil === 0)) { save(); send(response, 200, { ok: false, reason: 'La halle est vide.', state }); }
         else send(response, 200, await operation('load'));
       }
     } finally {
@@ -203,7 +230,7 @@ const server = http.createServer(async (request, response) => {
 
 // Écoute sur ce poste seulement.
 server.listen(PORT, '127.0.0.1', () => {
-  const stored = state.cradles.concat(state.saddles).filter((coil) => coil !== 0).length;
+  const stored = state.cradles.concat(state.saddles, state.posts).filter((coil) => coil !== 0).length;
   console.log('Simulateur de halle : http://localhost:' + PORT);
   console.log(`Etat retrouve : ${stored} bobines en halle, ${history.length} mouvements dans l'historique.`);
 });

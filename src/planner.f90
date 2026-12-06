@@ -10,10 +10,11 @@ module planner
   use json, only: num
   implicit none
   private
-  public :: plan_unload, plan_load, plan_move, plan_single, print_layout
+  public :: plan_unload, plan_load, plan_prepare, plan_move, plan_single, print_layout
 
-  ! Les sortes de places en halle, dans l'ordre où on les essaie.
-  character(6), parameter :: hall_kinds(2) = ['cradle', 'saddle']
+  ! Les sortes de places en halle. Les deux premières forment le stock, dans l'ordre où on les essaie.
+  character(6), parameter :: hall_kinds(3) = ['cradle', 'saddle', 'post  ']
+  integer, parameter :: storage_kinds = 2
 
 contains
 
@@ -39,7 +40,14 @@ contains
   pure function count_of(kind) result(n)
     character(*), intent(in) :: kind
     integer :: n
-    n = merge(cradle_count, saddle_count, kind == 'cradle')
+    select case (kind)
+    case ('cradle')
+      n = cradle_count
+    case ('saddle')
+      n = saddle_count
+    case default
+      n = post_count
+    end select
   end function count_of
 
   ! Zone d'une place en halle.
@@ -54,18 +62,85 @@ contains
     end if
   end function zone_of
 
-  ! Décharge chaque wagon plein. L'ordre de préférence pour ranger une bobine :
-  !   1. un berceau de la zone de sa taille ;
-  !   2. un creux de cette zone ;
+  ! La meilleure place de stock pour une bobine qui part du point (x0, y0).
+  ! L'ordre de préférence :
+  !   1. un berceau d'une zone de sa taille ;
+  !   2. un creux d'une telle zone ;
   !   3. une zone prévue pour plus gros, berceau puis creux.
-  ! À préférence égale, la place la plus rapide à atteindre depuis le wagon.
+  ! À préférence égale, la place la plus rapide à atteindre. "index" vaut 0 s'il n'y a aucune place.
+  subroutine best_storage(st, code, x0, y0, speed, kind, index)
+    type(stock_t), intent(in) :: st
+    integer, intent(in)   :: code
+    real(dp), intent(in)  :: x0, y0, speed(3)
+    integer, intent(out)  :: kind, index
+    integer  :: k, i, rank, best_rank
+    real(dp) :: x, y, cost, best_cost
+
+    kind = 0
+    index = 0
+    best_rank = huge(1)
+    best_cost = huge(1.0_dp)
+    do k = 1, storage_kinds
+      do i = 1, count_of(trim(hall_kinds(k)))
+        if (len(st%put_refusal(trim(hall_kinds(k)), i, code)) > 0) cycle
+        rank = 2*(zones(zone_of(trim(hall_kinds(k)), i))%size - size_of(code)) + k
+        call place_xy(trim(hall_kinds(k)), i, x, y)
+        cost = max(abs(x - x0)/speed(1), abs(y - y0)/speed(2))
+        if (rank < best_rank .or. (rank == best_rank .and. cost < best_cost)) then
+          best_rank = rank
+          best_cost = cost
+          kind = k
+          index = i
+        end if
+      end do
+    end do
+  end subroutine best_storage
+
+  ! La plus ancienne bobine (le plus petit numéro) qu'on peut prendre et qui est dans l'état voulu,
+  ! parmi les "last" premières sortes de places. "index" vaut 0 s'il n'y en a pas.
+  subroutine oldest_coil(st, status, last, kind, index)
+    type(stock_t), intent(in) :: st
+    integer, intent(in)  :: status, last
+    integer, intent(out) :: kind, index
+    integer :: k, i, code, oldest
+
+    kind = 0
+    index = 0
+    oldest = huge(1)
+    do k = 1, last
+      do i = 1, count_of(trim(hall_kinds(k)))
+        if (len(st%take_refusal(trim(hall_kinds(k)), i)) > 0) cycle
+        code = st%coil_at(trim(hall_kinds(k)), i)
+        if (status_of(code) /= status .or. number_of(code) >= oldest) cycle
+        oldest = number_of(code)
+        kind = k
+        index = i
+      end do
+    end do
+  end subroutine oldest_coil
+
+  ! Le premier poste libre d'une sorte (strapping ou packing), 0 s'il n'y en a pas.
+  pure function free_post(st, kind) result(index)
+    type(stock_t), intent(in) :: st
+    character(*), intent(in)  :: kind
+    integer :: index, i
+
+    index = 0
+    do i = 1, post_count
+      if (posts(i)%kind == kind .and. st%post(i) == 0) then
+        index = i
+        return
+      end if
+    end do
+  end function free_post
+
+  ! Décharge chaque wagon plein vers la meilleure place de stock.
   subroutine plan_unload(h, st, speed)
     type(hall_t), intent(inout)  :: h
     type(stock_t), intent(inout) :: st
     real(dp), intent(in) :: speed(3)
-    integer  :: w, k, i, best, best_kind, crane(3), moves, rank, best_rank, extra
-    real(dp) :: x, y, cost, best_cost
-    logical  :: ok
+    integer :: w, kind, best, crane(3), moves
+    logical :: ok
 
     call st%fill(h)
     crane = hook_on(h, st%crane(1), st%crane(2))
@@ -73,39 +148,21 @@ contains
     print '(a)', '{"ok":true,"moves":['
     do w = 1, wagon_count
       if (.not. st%train .or. st%wagon(w) == 0) cycle
-      best = 0
-      best_kind = 0
-      best_rank = huge(1)
-      best_cost = huge(1.0_dp)
-      do k = 1, size(hall_kinds)
-        do i = 1, count_of(hall_kinds(k))
-          if (len(st%put_refusal(trim(hall_kinds(k)), i, st%wagon(w))) > 0) cycle
-          extra = zones(zone_of(trim(hall_kinds(k)), i))%size - size_of(st%wagon(w))
-          rank = 2*extra + k
-          call place_xy(trim(hall_kinds(k)), i, x, y)
-          cost = max(abs(x - wagon_x(w))/speed(1), abs(y - wagon_y())/speed(2))
-          if (rank < best_rank .or. (rank == best_rank .and. cost < best_cost)) then
-            best_rank = rank
-            best_cost = cost
-            best = i
-            best_kind = k
-          end if
-        end do
-      end do
+      call best_storage(st, st%wagon(w), wagon_x(w), wagon_y(), speed, kind, best)
       if (best == 0) cycle                      ! aucune place pour cette bobine : on essaie la suivante
-      call move(h, st, speed, crane, 'wagon', w, trim(hall_kinds(best_kind)), best, moves, ok)
+      call move(h, st, speed, crane, 'wagon', w, trim(hall_kinds(kind)), best, moves, ok)
       if (.not. ok) exit
     end do
     print '(a)', ']}'
   end subroutine plan_unload
 
-  ! Charge chaque wagon vide avec la plus ancienne des bobines qu'on peut prendre
-  ! (le plus petit numéro). Une bobine qui en porte une autre n'est pas prenable.
+  ! Charge chaque wagon vide avec la plus ancienne des bobines emballées qu'on peut prendre,
+  ! en stock ou sur un poste. Une bobine qui en porte une autre n'est pas prenable.
   subroutine plan_load(h, st, speed)
     type(hall_t), intent(inout)  :: h
     type(stock_t), intent(inout) :: st
     real(dp), intent(in) :: speed(3)
-    integer :: w, k, i, best, best_kind, oldest, crane(3), moves
+    integer :: w, kind, best, crane(3), moves
     logical :: ok
 
     call st%fill(h)
@@ -114,25 +171,52 @@ contains
     print '(a)', '{"ok":true,"moves":['
     do w = 1, wagon_count
       if (.not. st%train .or. st%wagon(w) /= 0) cycle
-      best = 0
-      best_kind = 0
-      oldest = huge(1)
-      do k = 1, size(hall_kinds)
-        do i = 1, count_of(hall_kinds(k))
-          if (len(st%take_refusal(trim(hall_kinds(k)), i)) > 0) cycle
-          if (number_of(st%coil_at(trim(hall_kinds(k)), i)) < oldest) then
-            oldest = number_of(st%coil_at(trim(hall_kinds(k)), i))
-            best = i
-            best_kind = k
-          end if
-        end do
-      end do
-      if (best == 0) exit                       ! la halle est vide
-      call move(h, st, speed, crane, trim(hall_kinds(best_kind)), best, 'wagon', w, moves, ok)
+      call oldest_coil(st, status_packed, size(hall_kinds), kind, best)
+      if (best == 0) exit                       ! plus aucune bobine emballée à prendre
+      call move(h, st, speed, crane, trim(hall_kinds(kind)), best, 'wagon', w, moves, ok)
       if (.not. ok) exit
     end do
     print '(a)', ']}'
   end subroutine plan_load
+
+  ! Prépare des bobines pour le départ, en trois temps :
+  !   1. les plus anciennes bobines brutes du stock vont au cerclage, tant qu'il reste un poste libre ;
+  !   2. les bobines cerclées des postes vont à l'emballage ;
+  !   3. les bobines emballées des postes retournent en stock.
+  subroutine plan_prepare(h, st, speed)
+    type(hall_t), intent(inout)  :: h
+    type(stock_t), intent(inout) :: st
+    real(dp), intent(in) :: speed(3)
+    integer :: i, kind, from, to, crane(3), moves
+    logical :: ok
+
+    call st%fill(h)
+    crane = hook_on(h, st%crane(1), st%crane(2))
+    moves = 0
+    ok = .true.
+    print '(a)', '{"ok":true,"moves":['
+    do while (ok)
+      to = free_post(st, 'strapping')
+      call oldest_coil(st, status_raw, storage_kinds, kind, from)
+      if (to == 0 .or. from == 0) exit
+      call move(h, st, speed, crane, trim(hall_kinds(kind)), from, 'post', to, moves, ok)
+    end do
+    do i = 1, post_count
+      if (.not. ok) exit
+      if (posts(i)%kind /= 'strapping' .or. st%post(i) == 0) cycle
+      to = free_post(st, 'packing')
+      if (to == 0) exit
+      call move(h, st, speed, crane, 'post', i, 'post', to, moves, ok)
+    end do
+    do i = 1, post_count
+      if (.not. ok) exit
+      if (posts(i)%kind /= 'packing' .or. st%post(i) == 0) cycle
+      call best_storage(st, st%post(i), posts(i)%x, posts(i)%y, speed, kind, to)
+      if (to == 0) cycle                        ! le stock est plein : la bobine reste sur son poste
+      call move(h, st, speed, crane, 'post', i, trim(hall_kinds(kind)), to, moves, ok)
+    end do
+    print '(a)', ']}'
+  end subroutine plan_prepare
 
   ! Un mouvement choisi à la main : telle bobine, de telle place vers telle place.
   subroutine plan_move(h, st, speed, from_kind, from, to_kind, to)
@@ -235,8 +319,9 @@ contains
 
     if (moves > 0) print '(a)', ','
     moves = moves + 1
-    print '(a, i0, a, i0, a, i0, a)', '{"coil":', number_of(coil), ',"fromKind":"'//from_kind//'","from":', from, &
-      ',"toKind":"'//to_kind//'","to":', to, ','
+    ! "status" est l'état de la bobine une fois posée : 0 brute, 1 cerclée, 2 emballée.
+    print '(a, 4(i0, a))', '{"coil":', number_of(coil), ',"fromKind":"'//from_kind//'","from":', from, &
+      ',"toKind":"'//to_kind//'","to":', to, ',"status":', status_of(st%coil_at(to_kind, to)), ','
     print '(a)', '"pickTime":'//num(empty_time)//',"time":'//num(empty_time + loaded_time)//',"points":['
     call print_points(h, empty, speed, turns_empty(), 0.0_dp, .false.)
     call print_points(h, loaded, speed, turns_loaded(coil), empty_time, .true.)
@@ -279,6 +364,7 @@ contains
   !   cradles : par berceau, x, y, zone, rangée, colonne
   !   saddles : par creux, x, y, zone, rangée, colonne (entre les berceaux colonne et colonne + 1)
   !   areas   : les autres zones (cerclage, emballage, vérification, camions)
+  !   posts   : par poste, x, y et sa sorte (strapping ou packing)
   !   doors   : les portes
   subroutine print_layout(h, speed)
     type(hall_t), intent(in) :: h
@@ -303,6 +389,10 @@ contains
       print '(a)', '{"kind":"'//trim(areas(n)%kind)//'","name":"'//trim(areas(n)%name)//'","x1":'//num(areas(n)%x1) &
         //',"y1":'//num(areas(n)%y1)//',"x2":'//num(areas(n)%x2)//',"y2":'//num(areas(n)%y2)//'}' &
         //merge(',', ' ', n < size(areas))
+    end do
+    print '(a)', '],"posts":['
+    do n = 1, post_count
+      print '(a)', '['//num(posts(n)%x)//','//num(posts(n)%y)//',"'//trim(posts(n)%kind)//'"]'//merge(',', ' ', n < post_count)
     end do
     print '(a)', '],"doors":['
     do n = 1, size(doors)

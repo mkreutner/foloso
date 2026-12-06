@@ -26,6 +26,7 @@
 <div class="barre">
   <button class="action" id="train">Train plein arrive</button>
   <button class="action" id="decharger">Décharger</button>
+  <button class="action" id="preparer">Préparer</button>
   <button class="action" id="charger">Charger</button>
   <label>Vitesse <select id="vitesse"><option value="5">x 5</option><option value="10">x 10</option><option value="20" selected>x 20</option><option value="60">x 60</option></select></label>
   <button id="vider">Tout vider</button>
@@ -44,10 +45,11 @@
 <p style="margin-top:10px">Hauteur du crochet pendant le mouvement :</p>
 <canvas id="profil" width="1200" height="110"></canvas>
 <p>Bobines couchées sur l'arrondi : <span style="color:#7fd0a0">&#9679; petite (1,4 m)</span> &nbsp; <span style="color:#4f86d6">&#9679; moyenne (2 m)</span> &nbsp; <span style="color:#b0507a">&#9679; grosse (2,6 m)</span>.
-Deux niveaux : au sol dans un berceau, ou au-dessus dans le creux entre deux bobines de la taille de la zone.</p>
+Deux niveaux : au sol dans un berceau, ou au-dessus dans le creux entre deux bobines de la taille de la zone.
+Un trait noir : bobine cerclée. Un cadre brun : bobine emballée, prête à partir.</p>
 <h2>Historique (<span id="total">0</span> mouvements, les plus récents en premier)</h2>
 <table>
-  <thead><tr><th>Heure</th><th>Opération</th><th>Bobine</th><th>Taille</th><th>De</th><th>Vers</th><th>Durée</th></tr></thead>
+  <thead><tr><th>Heure</th><th>Opération</th><th>Bobine</th><th>Taille</th><th>État</th><th>De</th><th>Vers</th><th>Durée</th></tr></thead>
   <tbody id="historique"></tbody>
 </table>
 <script>
@@ -62,7 +64,7 @@ const texte = (id, valeur) => { el(id).textContent = valeur; };
 const lire = async (adresse) => (await fetch(adresse)).json();
 
 let plan0 = null;      // géométrie fixe, /api/layout
-let etat = null;       // ce que la page montre : { train, wagons, cradles, saddles, sizes }
+let etat = null;       // ce que la page montre : { train, wagons, cradles, saddles, posts, sizes, status }
 let file = [];         // mouvements à animer
 let courant = null;    // mouvement en cours
 let rang = 0, nombre = 0;
@@ -78,13 +80,17 @@ const copie = (objet) => JSON.parse(JSON.stringify(objet));
 // Taille d'une bobine : 1 petite, 2 moyenne, 3 grosse. Couchée, son diamètre est aussi sa hauteur.
 const tailleDe = (numero) => (etat.sizes && etat.sizes[numero]) || 2;
 const diametreDe = (numero) => plan0.coilDiameters[tailleDe(numero) - 1];
+// État d'une bobine : 0 brute, 1 cerclée, 2 emballée.
+const statutDe = (numero) => (etat.status && etat.status[numero]) || 0;
+const BRUN = '#8a5a2b';
 const TEINTES = ['#7fd0a0', '#4f86d6', '#b0507a'];   // petite, moyenne, grosse
 const NOMS_TAILLES = ['', 'petites', 'moyennes', 'grosses'];
 const NOMS_ZONES = { strapping: 'Cerclage', packing: 'Emballage', check: 'Vérification' };   // les camions gardent leur nom
 
-// Une place est un wagon, un berceau (cradle, au sol) ou un creux (saddle, au-dessus, entre deux berceaux).
-const placesDe = (kind) => (kind === 'wagon' ? etat.wagons : kind === 'cradle' ? etat.cradles : etat.saddles);
-const planDe = (kind) => (kind === 'wagon' ? plan0.wagons : kind === 'cradle' ? plan0.cradles : plan0.saddles);
+// Une place est un wagon, un berceau (cradle, au sol), un creux (saddle, au-dessus, entre deux berceaux)
+// ou un poste de cerclage ou d'emballage (post, au sol).
+const placesDe = (kind) => ({ wagon: etat.wagons, cradle: etat.cradles, saddle: etat.saddles, post: etat.posts }[kind]);
+const planDe = (kind) => ({ wagon: plan0.wagons, cradle: plan0.cradles, saddle: plan0.saddles, post: plan0.posts }[kind]);
 const centreDe = (lieu) => planDe(lieu.kind)[lieu.index - 1];
 const bobineDe = (lieu) => (lieu.kind === 'wagon' && !etat.train ? 0 : placesDe(lieu.kind)[lieu.index - 1]);
 const zoneDe = (lieu) => plan0.zones[centreDe(lieu)[2] - 1];
@@ -102,7 +108,7 @@ const gaucheDe = (creux) => gauches[creux];
 function sommetDe(lieu, numero) {
   const d = diametreDe(numero);
   if (lieu.kind === 'wagon') return plan0.wagonHeight + d;
-  if (lieu.kind === 'cradle') return d;
+  if (lieu.kind === 'cradle' || lieu.kind === 'post') return d;
   // Dans un creux : trois cercles qui se touchent.
   const zone = zoneDe(lieu), dessous = plan0.coilDiameters[zone.size - 1] / 2;
   return dessous + Math.sqrt((dessous + d / 2) ** 2 - (zone.pitch / 2) ** 2) + d / 2;
@@ -110,7 +116,7 @@ function sommetDe(lieu, numero) {
 
 // Toutes les bobines posées, avec leur place. Les creux d'abord : ce sont elles qu'on voit du dessus.
 function* posees() {
-  for (const kind of ['saddle', 'cradle', 'wagon']) {
+  for (const kind of ['saddle', 'cradle', 'post', 'wagon']) {
     if (kind === 'wagon' && !etat.train) continue;
     const places = placesDe(kind);
     for (let n = 0; n < places.length; n++) if (places[n]) yield { kind, index: n + 1, numero: places[n] };
@@ -141,11 +147,12 @@ function bobineEn(x, y) {
   return null;
 }
 
-// Les places où l'on peut espérer poser : un wagon vide, un berceau vide,
-// un creux vide dont les deux berceaux sont occupés. Le Fortran juge le reste (les tailles).
+// Les places où l'on peut espérer poser : un wagon vide, un berceau vide, un poste vide,
+// un creux vide dont les deux berceaux sont occupés. Le Fortran juge le reste (tailles, état de la bobine).
 function* destinations() {
   if (etat.train) for (let w = 0; w < etat.wagons.length; w++) if (!etat.wagons[w]) yield { kind: 'wagon', index: w + 1 };
   for (let n = 0; n < etat.cradles.length; n++) if (!etat.cradles[n]) yield { kind: 'cradle', index: n + 1 };
+  for (let n = 0; n < etat.posts.length; n++) if (!etat.posts[n]) yield { kind: 'post', index: n + 1 };
   for (let n = 0; n < etat.saddles.length; n++) {
     const g = gaucheDe(n);
     if (!etat.saddles[n] && etat.cradles[g] && etat.cradles[g + 1]) yield { kind: 'saddle', index: n + 1 };
@@ -157,7 +164,7 @@ function destinationEn(x, y) {
   let meilleure = null, distance = Infinity;
   for (const lieu of destinations()) {
     const [cx, cy] = centreDe(lieu);
-    const portee = lieu.kind === 'wagon' ? plan0.wagonLength / 2 : zoneDe(lieu).pitch / 2;
+    const portee = lieu.kind === 'wagon' ? plan0.wagonLength / 2 : lieu.kind === 'post' ? 1.7 : zoneDe(lieu).pitch / 2;
     if (Math.abs(y - cy) > plan0.coilWidth * 0.75 || Math.abs(x - cx) > portee) continue;
     if (Math.abs(x - cx) < distance) { distance = Math.abs(x - cx); meilleure = lieu; }
   }
@@ -176,6 +183,9 @@ function bobine(c, x, y, numero, dessus = false) {
   else c.fillRect(gauche + l * 0.3, haut, l * 0.25, h);   // un reflet : la bobine est ronde
   c.strokeStyle = dessus ? '#000' : '#123'; c.lineWidth = dessus ? 2 : 1;
   c.strokeRect(gauche, haut, l, h);
+  // L'état : un trait noir en travers pour le cerclage, un cadre brun pour l'emballage.
+  if (statutDe(numero) >= 1) { c.fillStyle = '#000'; c.fillRect(gauche, haut + h * 0.2, l, 2); c.fillRect(gauche, haut + h * 0.8 - 2, l, 2); }
+  if (statutDe(numero) >= 2) { c.strokeStyle = BRUN; c.lineWidth = 3; c.strokeRect(gauche + 1.5, haut + 1.5, l - 3, h - 3); }
   // Le numéro, écrit de bas en haut pour tenir dans la bobine.
   c.save();
   c.translate(x * echelle, y * echelle); c.rotate(-Math.PI / 2);
@@ -219,7 +229,14 @@ function dessinerPlan(crochet) {
     ctx.fillRect(x, y, l, h);
     ctx.strokeStyle = '#999'; ctx.lineWidth = 1; ctx.setLineDash([5, 4]); ctx.strokeRect(x, y, l, h); ctx.setLineDash([]);
     ctx.fillStyle = '#555'; ctx.font = 'bold 12px Arial'; ctx.textAlign = 'center';
-    ctx.fillText(NOMS_ZONES[zone.kind] || zone.name, x + l / 2, y + h / 2 + 4);
+    // Le nom en haut de la zone, pour ne pas gêner les postes.
+    ctx.fillText(NOMS_ZONES[zone.kind] || zone.name, x + l / 2, zone.kind === 'truck' || zone.kind === 'check' ? y + h / 2 + 4 : y - 3);
+  }
+  // Les postes de cerclage et d'emballage : un cadre par poste.
+  ctx.strokeStyle = '#b08030'; ctx.lineWidth = 1;
+  for (const [x, y] of plan0.posts) {
+    const l = plan0.coilDiameters[2] * echelle, h = plan0.coilWidth * echelle;
+    ctx.strokeRect(x * echelle - l / 2, y * echelle - h / 2, l, h);
   }
   // Les portes : un trait épais sur le mur.
   ctx.fillStyle = '#2a5fd0';
@@ -234,6 +251,7 @@ function dessinerPlan(crochet) {
   }
   // Les bobines : celles du sol, puis celles des creux par-dessus.
   etat.cradles.forEach((b, n) => { if (b) bobine(ctx, plan0.cradles[n][0], plan0.cradles[n][1], b); });
+  etat.posts.forEach((b, n) => { if (b) bobine(ctx, plan0.posts[n][0], plan0.posts[n][1], b); });
   etat.saddles.forEach((b, n) => { if (b) bobine(ctx, plan0.saddles[n][0], plan0.saddles[n][1], b, true); });
   // Le train.
   if (etat.train) {
@@ -295,7 +313,10 @@ function dessinerTravee(crochet) {
     const r = diametreDe(numero) / 2;
     tctx.fillStyle = TEINTES[tailleDe(numero) - 1];
     tctx.beginPath(); tctx.ellipse(x * echelle, Z(sommet - r), r * echelle, r * pas, 0, 0, 2 * Math.PI); tctx.fill();
-    tctx.strokeStyle = '#123'; tctx.lineWidth = 1; tctx.stroke();
+    // Emballée : un contour brun épais. Cerclée : un trait noir sur le flanc.
+    tctx.strokeStyle = statutDe(numero) >= 2 ? BRUN : '#123'; tctx.lineWidth = statutDe(numero) >= 2 ? 3 : 1; tctx.stroke();
+    if (statutDe(numero) >= 1) { tctx.strokeStyle = '#000'; tctx.lineWidth = 2; tctx.beginPath(); tctx.moveTo(x * echelle, Z(sommet)); tctx.lineTo(x * echelle, Z(sommet - 2 * r)); tctx.stroke(); }
+    tctx.strokeStyle = '#123'; tctx.lineWidth = 1;
     tctx.fillStyle = '#fff';
     tctx.beginPath(); tctx.ellipse(x * echelle, Z(sommet - r), r * echelle / 3, r * pas / 3, 0, 0, 2 * Math.PI); tctx.fill();
     tctx.stroke();
@@ -325,6 +346,9 @@ function dessinerTravee(crochet) {
     });
     plan0.saddles.forEach(([x, y], n) => {
       if (y === y0 && etat.saddles[n]) cercle(x, sommetDe({ kind: 'saddle', index: n + 1 }, etat.saddles[n]), etat.saddles[n]);
+    });
+    plan0.posts.forEach(([x, y], n) => {
+      if (y === y0 && etat.posts[n]) cercle(x, sommetDe({ kind: 'post', index: n + 1 }, etat.posts[n]), etat.posts[n]);
     });
   }
   // Le pont : la poutre en haut, le chariot, le câble, le crochet et sa charge.
@@ -365,7 +389,7 @@ function dessinerProfil(crochet) {
 }
 
 function compteurs() {
-  texte('halle', etat.cradles.concat(etat.saddles).filter((b) => b).length + ' bobines');
+  texte('halle', etat.cradles.concat(etat.saddles, etat.posts).filter((b) => b).length + ' bobines');
   texte('surtrain', etat.train ? etat.wagons.filter((b) => b).length + ' bobines' : 'pas de train');
 }
 
@@ -379,6 +403,7 @@ function prendre(m) {
 function poser(m) {
   if (!m.coil) return;
   placesDe(m.toKind)[m.to - 1] = m.coil;
+  etat.status[m.coil] = m.status;      // sur un poste, la bobine vient d'être traitée
   portee = null;
 }
 
@@ -419,7 +444,7 @@ async function fin() {
 
 function occuper(oui) {
   occupe = oui;
-  for (const id of ['train', 'decharger', 'charger', 'vider']) el(id).disabled = oui;
+  for (const id of ['train', 'decharger', 'preparer', 'charger', 'vider']) el(id).disabled = oui;
 }
 
 function animer(mouvements) {
@@ -453,12 +478,13 @@ async function historique() {
   const reponse = await lire('/api/history');
   texte('total', reponse.total);
   el('historique').innerHTML = reponse.lines.slice(0, 20).map((l) =>
-    `<tr><td>${new Date(l.date).toLocaleTimeString('fr-FR')}</td><td>${l.operation}</td><td>${l.coil}</td><td>${l.size || ''}</td><td>${l.from}</td><td>${l.to}</td><td>${l.seconds} s</td></tr>`).join('');
+    `<tr><td>${new Date(l.date).toLocaleTimeString('fr-FR')}</td><td>${l.operation}</td><td>${l.coil}</td><td>${l.size || ''}</td><td>${l.status || ''}</td><td>${l.from}</td><td>${l.to}</td><td>${l.seconds} s</td></tr>`).join('');
 }
 
 el('rangee').addEventListener('change', () => { if (!courant || occupe === false) dessinerPlan(null); });
 el('train').addEventListener('click', () => operation('/api/train', 'Le train arrive...'));
 el('decharger').addEventListener('click', () => operation('/api/unload', 'Calcul du déchargement...'));
+el('preparer').addEventListener('click', () => operation('/api/prepare', 'Calcul de la préparation...'));
 el('charger').addEventListener('click', () => operation('/api/load', 'Calcul du chargement...'));
 el('vider').addEventListener('click', () => { if (confirm('Vider la halle et effacer l\'historique ?')) operation('/api/reset', 'Remise à zéro...'); });
 
@@ -489,7 +515,7 @@ plan.addEventListener('click', async (evenement) => {
     choix = lieu;
     courant = null;
     dessinerPlan(null);
-    texte('consigne', `Bobine ${bobineDe(lieu)} choisie. Clique un point vert pour la poser : berceau, creux ou wagon. Un clic ailleurs annule.`);
+    texte('consigne', `Bobine ${bobineDe(lieu)} choisie. Clique un point vert pour la poser : berceau, creux, poste ou wagon. Un clic ailleurs annule.`);
     return;
   }
 
@@ -514,7 +540,7 @@ plan.addEventListener('click', async (evenement) => {
     dessinerProfil(null);
     compteurs();
     await historique();
-    texte('consigne', 'Fais arriver un train plein, puis décharge-le. Ou clique une bobine, puis l\'endroit où la poser.');
+    texte('consigne', 'Fais arriver un train plein, décharge-le, prépare des bobines, puis charge-les. Ou clique une bobine, puis l\'endroit où la poser.');
   } catch {
     texte('consigne', 'Le serveur ne répond pas.');
   }

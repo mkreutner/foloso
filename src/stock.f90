@@ -3,7 +3,8 @@
 ! Les bobines sont couchées sur l'arrondi. Il y a trois sortes de places :
 !   wagon   un wagon du train ;
 !   cradle  un berceau, au SOL ;
-!   saddle  un creux, au SOL+1 : la bobine repose sur les deux bobines voisines du dessous.
+!   saddle  un creux, au SOL+1 : la bobine repose sur les deux bobines voisines du dessous ;
+!   post    un poste de cerclage ou d'emballage, au sol.
 !
 ! Les zones sont décrites dans const.f90. Les berceaux sont numérotés zone par zone,
 ! rangée par rangée, de gauche à droite.
@@ -14,16 +15,17 @@
 !   ligne 2  : la bobine de chaque wagon (0 = vide)
 !   ligne 3  : la position du pont, x et y en mètres
 !   ensuite  : la bobine de chaque berceau, une rangée par ligne
-!   ensuite  : la bobine de chaque creux, une rangée par ligne
-! Une bobine s'écrit numéro x 10 + taille : 123 est la bobine 12, de taille 3.
-! Tailles : 1 petite, 2 moyenne, 3 grosse.
+!   ensuite  : la bobine de chaque creux
+!   ensuite  : la bobine de chaque poste
+! Une bobine s'écrit numéro x 100 + état x 10 + taille : 1213 est la bobine 12, cerclée, de taille 3.
+! États : 0 brute, 1 cerclée, 2 emballée. Tailles : 1 petite, 2 moyenne, 3 grosse.
 module stock
   use kinds, only: dp
   use hall, only: hall_t
   use const
   implicit none
   private
-  public :: stock_t, size_of, number_of, diameter_of
+  public :: stock_t, size_of, number_of, diameter_of, status_of
   public :: cradle_zone, cradle_row, cradle_column, cradle_x, cradle_y
   public :: saddle_zone, saddle_row, saddle_column, saddle_x, saddle_y, saddle_left
   public :: wagon_x, wagon_y, zone_pitch, is_place, place_xy, rest_top
@@ -33,6 +35,7 @@ module stock
     integer  :: wagon(wagon_count) = 0
     integer  :: cradle(cradle_count) = 0
     integer  :: saddle(saddle_count) = 0
+    integer  :: post(post_count) = 0
     real(dp) :: crane(2) = crane_home
   contains
     procedure :: read_file
@@ -48,7 +51,7 @@ contains
 
   ! --- Les bobines ----------------------------------------------------------
 
-  ! Taille (1 à 3), numéro et diamètre d'une bobine, d'après son code.
+  ! Taille (1 à 3), état, numéro et diamètre d'une bobine, d'après son code.
   pure function size_of(code) result(s)
     integer, intent(in) :: code
     integer :: s
@@ -58,8 +61,21 @@ contains
   pure function number_of(code) result(n)
     integer, intent(in) :: code
     integer :: n
-    n = code/10
+    n = code/100
   end function number_of
+
+  pure function status_of(code) result(s)
+    integer, intent(in) :: code
+    integer :: s
+    s = min(status_packed, mod(code/10, 10))
+  end function status_of
+
+  ! Le même code, avec un autre état.
+  pure function with_status(code, status) result(new)
+    integer, intent(in) :: code, status
+    integer :: new
+    new = number_of(code)*100 + status*10 + size_of(code)
+  end function with_status
 
   pure function diameter_of(code) result(d)
     integer, intent(in) :: code
@@ -213,6 +229,8 @@ contains
       yes = index >= 1 .and. index <= cradle_count
     case ('saddle')
       yes = index >= 1 .and. index <= saddle_count
+    case ('post')
+      yes = index >= 1 .and. index <= post_count
     case default
       yes = .false.
     end select
@@ -231,6 +249,9 @@ contains
     case ('cradle')
       x = cradle_x(index)
       y = cradle_y(index)
+    case ('post')
+      x = posts(index)%x
+      y = posts(index)%y
     case default
       x = saddle_x(index)
       y = saddle_y(index)
@@ -254,6 +275,7 @@ contains
     if (status == 0) read (unit, *, iostat=status) self%crane
     if (status == 0) read (unit, *, iostat=status) self%cradle
     if (status == 0) read (unit, *, iostat=status) self%saddle
+    if (status == 0) read (unit, *, iostat=status) self%post
     close (unit)
     if (status /= 0) return
     self%train = present /= 0
@@ -276,6 +298,8 @@ contains
       code = self%cradle(index)
     case ('saddle')
       code = self%saddle(index)
+    case ('post')
+      code = self%post(index)
     end select
   end function coil_at
 
@@ -322,6 +346,14 @@ contains
         reason = 'Aucun train sur la voie.'
       else if (self%wagon(index) /= 0) then
         reason = 'Ce wagon est deja charge.'
+      else if (status_of(code) /= status_packed) then
+        reason = 'Seule une bobine emballee peut partir sur le train.'
+      end if
+    case ('post')
+      if (self%post(index) /= 0) then
+        reason = 'Ce poste est deja occupe.'
+      else if (posts(index)%kind == 'packing' .and. status_of(code) < status_strapped) then
+        reason = 'Il faut cercler la bobine avant de l''emballer.'
       end if
     case ('cradle')
       if (self%cradle(index) /= 0) then
@@ -359,9 +391,13 @@ contains
       self%cradle(index) = 0
     case ('saddle')
       self%saddle(index) = 0
+    case ('post')
+      self%post(index) = 0
     end select
   end subroutine take
 
+  ! Pose une bobine à une place. Sur un poste, la bobine est traitée : son état avance.
+  ! Un état ne recule jamais : recercler une bobine emballée la laisse emballée.
   subroutine put(self, kind, index, code)
     class(stock_t), intent(inout) :: self
     character(*), intent(in)      :: kind
@@ -374,6 +410,12 @@ contains
       self%cradle(index) = code
     case ('saddle')
       self%saddle(index) = code
+    case ('post')
+      if (posts(index)%kind == 'packing') then
+        self%post(index) = with_status(code, status_packed)
+      else
+        self%post(index) = with_status(code, max(status_of(code), status_strapped))
+      end if
     end select
   end subroutine put
 
@@ -386,7 +428,7 @@ contains
     select case (kind)
     case ('wagon')
       z = wagon_height + diameter_of(code)
-    case ('cradle')
+    case ('cradle', 'post')
       z = diameter_of(code)
     case default
       ! Dans un creux : trois cercles qui se touchent. Les centres des deux bobines du
@@ -415,6 +457,10 @@ contains
       code = self%saddle(i)
       if (code /= 0) &
         call h%raise_block(saddle_x(i), saddle_y(i), diameter_of(code), coil_width, rest_top('saddle', i, code))
+    end do
+    do i = 1, post_count
+      code = self%post(i)
+      if (code /= 0) call h%raise_block(posts(i)%x, posts(i)%y, diameter_of(code), coil_width, diameter_of(code))
     end do
     if (.not. self%train) return
     do w = 1, wagon_count
