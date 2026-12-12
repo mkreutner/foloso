@@ -11,13 +11,27 @@
   #plan { cursor: crosshair; }
   .barre { display: flex; gap: 10px 22px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
   .barre b { color: #fff; font-size: 16px; }
-  button, select { background: #333; color: #eee; border: 1px solid #666; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button, select, input { background: #333; color: #eee; border: 1px solid #666; padding: 6px 12px; font: inherit; cursor: pointer; }
   button.action { background: #7a4a00; border-color: #f0a000; }
   button:disabled { opacity: 0.4; cursor: default; }
   table { border-collapse: collapse; margin-top: 8px; width: 1200px; }
   th, td { text-align: left; padding: 3px 10px; border-bottom: 1px solid #3a3a3a; }
   th { color: #b0b0b0; font-weight: normal; }
   h2 { font-size: 15px; margin: 18px 0 0; }
+  .scene { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+  .cote { width: 320px; }
+  .encart { border: 1px solid #555; background: #262626; padding: 10px 12px; margin-bottom: 12px; }
+  .encart h3 { font-size: 13px; margin: 0 0 8px; color: #b0b0b0; font-weight: normal; text-transform: uppercase; letter-spacing: 1px; }
+  #digitale { font: bold 34px "DejaVu Sans Mono", Consolas, monospace; color: #7dff9a; background: #0c160f; padding: 6px 10px; text-align: center; letter-spacing: 2px; }
+  #infos div, #suivi div { padding: 2px 0; }
+  #infos .titre { color: #fff; font-weight: bold; font-size: 15px; }
+  #suivi .encours { color: #ffc24a; }
+  #suivi .fini { color: #9a9a9a; }
+  #suivi .alerte { color: #ff7a6a; }
+  #suivi button, #surveiller button, #choix button { padding: 2px 7px; margin: 3px 4px 0 0; font-size: 12px; }
+  #suivi > div, #surveiller > div { border-bottom: 1px solid #3a3a3a; padding: 4px 0; }
+  #choix { display: none; border-color: #f0a000; }
+  #choix button { display: block; width: 100%; text-align: left; margin: 4px 0; padding: 5px 8px; }
 </style>
 </head>
 <body>
@@ -28,6 +42,7 @@
   <button class="action" id="decharger">Décharger</button>
   <button class="action" id="preparer">Préparer</button>
   <button class="action" id="charger">Charger</button>
+  <button class="action" id="garer">Ranger le pont</button>
   <label>Vitesse <select id="vitesse"><option value="5">x 5</option><option value="10">x 10</option><option value="20" selected>x 20</option><option value="60">x 60</option></select></label>
   <button id="vider">Tout vider</button>
 </div>
@@ -35,7 +50,10 @@
   <label>Zone <select id="zonehumain"></select></label>
   <button class="action" id="entrer">Un humain entre</button>
   <button class="action" id="sortir">L'humain sort</button>
+  <a href="/parametres" style="color:#f0a000">Paramètres</a>
 </div>
+<div class="scene">
+<div class="gauche">
 <canvas id="plan" width="1200" height="400"></canvas>
 <div class="barre">
   <span>En halle : <b id="halle">-</b></span>
@@ -49,13 +67,49 @@
 <canvas id="travee" width="1200" height="160"></canvas>
 <p style="margin-top:10px">Hauteur du crochet pendant le mouvement :</p>
 <canvas id="profil" width="1200" height="110"></canvas>
+</div>
+<div class="cote">
+  <div class="encart">
+    <h3>Horloge de la simulation</h3>
+    <div id="digitale">00:00:00</div>
+    <canvas id="analogique" width="160" height="160" style="display:none;margin:0 auto;background:none;border:none"></canvas>
+    <div class="barre" style="margin-bottom:0">
+      <label>Affichage <select id="cadran"><option value="digitale">digitale</option><option value="analogique">analogique</option></select></label>
+      <button id="pause">Pause</button>
+    </div>
+  </div>
+  <div class="encart">
+    <h3>Informations</h3>
+    <div id="infos">Passe la souris sur la halle : bobine, poste, zone, wagon, porte, pont.</div>
+  </div>
+  <div class="encart" id="choix">
+    <h3 id="choixtitre">Choix</h3>
+    <div style="color:#ffc24a">L'horloge est arrêtée pendant ce choix.</div>
+    <div id="choixliste"></div>
+    <button id="choixannuler">Annuler</button>
+  </div>
+  <div class="encart">
+    <h3>Suivi des traitements</h3>
+    <div id="suivi">Aucun traitement pour l'instant.</div>
+  </div>
+  <div class="encart">
+    <h3>Bobines à surveiller</h3>
+    <div id="surveiller">Aucune.</div>
+  </div>
+</div>
+</div>
 <p>Bobines couchées sur l'arrondi : <span style="color:#7fd0a0">&#9679; petite (1,4 m)</span> &nbsp; <span style="color:#4f86d6">&#9679; moyenne (2 m)</span> &nbsp; <span style="color:#b0507a">&#9679; grosse (2,6 m)</span>.
 Deux niveaux : au sol dans un berceau, ou au-dessus dans le creux entre deux bobines de la taille de la zone.
 Un trait noir : bobine cerclée. Un cadre brun : bobine emballée, prête à partir.
-Un point vert : bobine vérifiée par un humain. Une zone hachurée en rouge est fermée : le pont n'y entre pas.</p>
+Un point vert : bobine vérifiée par un humain. Une zone hachurée en rouge est fermée : le pont n'y entre pas.
+Sur un poste, une barre montre l'avancement du traitement : la bobine ne change d'état qu'à la fin.
+L'horloge tourne à la vitesse choisie, même quand le pont ne fait rien. Le carré "Garage" est la place de repos du pont.
+Dans le suivi, chaque traitement en cours peut être terminé, prolongé ou mis en anomalie. Un cadre rouge : bobine en anomalie, qui attend la décision d'un humain. Une croix noire : rebut. Un "2" : déclassée, second choix.
+Quand un humain est dans une zone, un clic sur une de ses bobines permet de la juger, et de revoir une décision déjà prise.
+La zone "Rebuts" ne reçoit que des bobines au rebut : "Préparer" les y porte.</p>
 <h2>Historique (<span id="total">0</span> mouvements, les plus récents en premier)</h2>
 <table>
-  <thead><tr><th>Heure</th><th>Opération</th><th>Bobine</th><th>Taille</th><th>État</th><th>De</th><th>Vers</th><th>Durée</th></tr></thead>
+  <thead><tr><th>Horloge</th><th>Opération</th><th>Bobine</th><th>Taille</th><th>État</th><th>De</th><th>Vers</th><th>Durée</th></tr></thead>
   <tbody id="historique"></tbody>
 </table>
 <script>
@@ -80,6 +134,7 @@ let depart = null;     // premier clic d'un trajet à vide
 let choix = null;      // bobine sélectionnée à la main : { kind, index }
 let echelle = 10;
 let occupe = false;
+let dernier = null;    // le dernier mouvement animé, pour dire ce qu'il a lancé
 
 const copie = (objet) => JSON.parse(JSON.stringify(objet));
 
@@ -87,12 +142,18 @@ const copie = (objet) => JSON.parse(JSON.stringify(objet));
 const tailleDe = (numero) => (etat.sizes && etat.sizes[numero]) || 2;
 const diametreDe = (numero) => plan0.coilDiameters[tailleDe(numero) - 1];
 // État d'une bobine : 0 brute, 1 cerclée, 2 emballée.
-const statutDe = (numero) => (etat.status && etat.status[numero]) || 0;
+// L'horloge de la simulation affichée, en secondes. Elle suit le pont pendant une animation.
+let heure = 0;
+const hms = (s) => [Math.floor(s / 3600), Math.floor(s / 60) % 60, Math.floor(s) % 60].map((n) => String(n).padStart(2, '0')).join(':');
+// Le traitement en cours d'une bobine posée sur un poste, s'il n'est pas fini à l'heure affichée.
+const traitementDe = (numero) => (etat.treatments || []).find((t) => t && t.coil === numero && heure < t.end);
+// Tant que son traitement n'est pas fini, une bobine garde à l'écran l'état qu'elle avait avant.
+const statutDe = (numero) => { const t = traitementDe(numero); return t ? t.before : (etat.status && etat.status[numero]) || 0; };
 const BRUN = '#8a5a2b';
 const verifiee = (numero) => Boolean(etat.verified && etat.verified[numero]);
 const TEINTES = ['#7fd0a0', '#4f86d6', '#b0507a'];   // petite, moyenne, grosse
 const NOMS_TAILLES = ['', 'petites', 'moyennes', 'grosses'];
-const NOMS_ZONES = { strapping: 'Cerclage', packing: 'Emballage', check: 'Vérification' };   // les camions gardent leur nom
+const NOMS_ZONES = { strapping: 'Cerclage', packing: 'Emballage', check: 'Vérification', scrap: 'Rebuts' };   // les camions gardent leur nom
 
 // Une place est un wagon, un berceau (cradle, au sol), un creux (saddle, au-dessus, entre deux berceaux)
 // ou un poste de cerclage ou d'emballage (post, au sol).
@@ -193,6 +254,11 @@ function bobine(c, x, y, numero, dessus = false) {
   // L'état : un trait noir en travers pour le cerclage, un cadre brun pour l'emballage.
   if (statutDe(numero) >= 1) { c.fillStyle = '#000'; c.fillRect(gauche, haut + h * 0.2, l, 2); c.fillRect(gauche, haut + h * 0.8 - 2, l, 2); }
   if (statutDe(numero) >= 2) { c.strokeStyle = BRUN; c.lineWidth = 3; c.strokeRect(gauche + 1.5, haut + 1.5, l - 3, h - 3); }
+  // Le sort après une anomalie : cadre rouge (en attente de décision), croix noire (rebut), "2" (déclassée).
+  const sort = etat.flags && etat.flags[numero];
+  if (sort === 'blocked') { c.strokeStyle = '#ff2a1a'; c.lineWidth = 3; c.strokeRect(gauche - 2.5, haut - 2.5, l + 5, h + 5); }
+  if (sort === 'scrap') { c.strokeStyle = '#000'; c.lineWidth = 3; c.beginPath(); c.moveTo(gauche, haut); c.lineTo(gauche + l, haut + h); c.moveTo(gauche + l, haut); c.lineTo(gauche, haut + h); c.stroke(); }
+  if (sort === 'second') { c.fillStyle = '#fff'; c.fillRect(gauche, haut + h - 10, 9, 10); c.fillStyle = '#000'; c.font = 'bold 9px Arial'; c.textAlign = 'left'; c.fillText('2', gauche + 2, haut + h - 2); }
   // Vérifiée par un humain : un point vert dans le coin.
   if (verifiee(numero)) { c.fillStyle = '#12b84a'; c.strokeStyle = '#fff'; c.lineWidth = 1; c.beginPath(); c.arc(gauche + l - 3, haut + 3, 3.5, 0, 2 * Math.PI); c.fill(); c.stroke(); }
   // Le numéro, écrit de bas en haut pour tenir dans la bobine.
@@ -234,19 +300,28 @@ function dessinerPlan(crochet) {
   // Les autres zones : cerclage, emballage, vérification, camions. Les camions ne sont pas encore actifs.
   for (const zone of plan0.areas) {
     const x = zone.x1 * echelle, y = zone.y1 * echelle, l = (zone.x2 - zone.x1) * echelle, h = (zone.y2 - zone.y1) * echelle;
-    ctx.fillStyle = zone.kind === 'truck' ? 'rgba(90,90,90,0.10)' : zone.kind === 'check' ? 'rgba(200,60,40,0.10)' : 'rgba(240,160,0,0.12)';
+    ctx.fillStyle = { truck: 'rgba(90,90,90,0.10)', check: 'rgba(200,60,40,0.10)', scrap: 'rgba(0,0,0,0.20)' }[zone.kind] || 'rgba(240,160,0,0.12)';
     ctx.fillRect(x, y, l, h);
     ctx.strokeStyle = '#999'; ctx.lineWidth = 1; ctx.setLineDash([5, 4]); ctx.strokeRect(x, y, l, h); ctx.setLineDash([]);
     ctx.fillStyle = '#555'; ctx.font = 'bold 12px Arial'; ctx.textAlign = 'center';
     // Le nom en haut de la zone, pour ne pas gêner les postes.
     ctx.fillText(NOMS_ZONES[zone.kind] || zone.name, x + l / 2, zone.kind === 'truck' ? y + h / 2 + 4 : y - 3);
   }
-  // Les postes de cerclage, d'emballage et de vérification : un cadre par poste.
+  // Les postes de cerclage, d'emballage, de vérification et de rebuts : un cadre par poste.
   ctx.strokeStyle = '#b08030'; ctx.lineWidth = 1;
   for (const [x, y] of plan0.posts) {
     const l = plan0.coilDiameters[2] * echelle, h = plan0.coilWidth * echelle;
     ctx.strokeRect(x * echelle - l / 2, y * echelle - h / 2, l, h);
   }
+  // Les traitements en cours : sous le poste, une barre qui se remplit.
+  (etat.treatments || []).forEach((t, n) => {
+    if (!t || heure >= t.end) return;
+    const [x, y] = plan0.posts[n];
+    const l = plan0.coilDiameters[2] * echelle, bas = (y + plan0.coilWidth / 2) * echelle + 2;
+    const part = Math.max(0, Math.min(1, (heure - t.start) / (t.end - t.start)));
+    ctx.fillStyle = '#ccc'; ctx.fillRect(x * echelle - l / 2, bas, l, 4);
+    ctx.fillStyle = '#e08a00'; ctx.fillRect(x * echelle - l / 2, bas, l * part, 4);
+  });
   // Les portes : un trait épais sur le mur.
   ctx.fillStyle = '#2a5fd0';
   for (const porte of plan0.doors) {
@@ -305,6 +380,21 @@ function dessinerPlan(crochet) {
     }
   }
   if (depart) { ctx.fillStyle = '#2e9e3f'; ctx.beginPath(); ctx.arc(depart.x * echelle, depart.y * echelle, 7, 0, 2 * Math.PI); ctx.fill(); }
+  // Le garage du pont.
+  {
+    const [gx, gy] = plan0.parking;
+    ctx.strokeStyle = '#a06800'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+    ctx.strokeRect((gx - 1.8) * echelle, (gy - 1.8) * echelle, 3.6 * echelle, 3.6 * echelle); ctx.setLineDash([]);
+    ctx.fillStyle = '#a06800'; ctx.font = 'bold 10px Arial'; ctx.textAlign = 'center';
+    ctx.fillText('Garage', gx * echelle, (gy + 1.8) * echelle + 11);
+  }
+  // Le pont au repos : sa poutre en clair, et le crochet là où il s'est arrêté.
+  if (!crochet && !courant && etat.crane) {
+    const x = etat.crane.x * echelle, y = etat.crane.y * echelle;
+    ctx.fillStyle = 'rgba(240,160,0,0.22)';
+    ctx.fillRect(x - 8, 0, 16, plan.height);
+    ctx.strokeStyle = '#f0a000'; ctx.lineWidth = 2; ctx.strokeRect(x - 10, y - 10, 20, 20);
+  }
   if (crochet) {
     const x = crochet[0] * echelle, y = crochet[1] * echelle;
     ctx.fillStyle = 'rgba(240,160,0,0.5)';
@@ -315,6 +405,280 @@ function dessinerPlan(crochet) {
     ctx.strokeStyle = '#f0a000'; ctx.lineWidth = 2; ctx.strokeRect(x - 14, y - 14, 28, 28);
   }
   dessinerTravee(crochet);
+}
+
+// --- L'horloge ------------------------------------------------------------
+// Elle tourne dans la page, à la vitesse choisie, même quand le pont ne fait rien.
+// La page la rapporte au serveur chaque seconde, et avant chaque opération.
+let pause = false;
+const VITESSE = () => Number(el('vitesse').value);
+async function synchroniser() { try { await lire('/api/clock?t=' + heure.toFixed(3)); } catch { /* le serveur le dira à l'opération suivante */ } }
+
+// L'encart de l'horloge : chiffres, ou cadran à aiguilles.
+function cadran() {
+  const analogique = el('cadran').value === 'analogique';
+  el('digitale').style.display = analogique ? 'none' : 'block';
+  el('analogique').style.display = analogique ? 'block' : 'none';
+  texte('digitale', hms(heure));
+  if (!analogique) return;
+  const c = el('analogique').getContext('2d'), r = 74;
+  c.clearRect(0, 0, 160, 160);
+  c.save();
+  c.translate(80, 80);
+  c.fillStyle = '#f4f4f4'; c.strokeStyle = '#f0a000'; c.lineWidth = 4;
+  c.beginPath(); c.arc(0, 0, r, 0, 2 * Math.PI); c.fill(); c.stroke();
+  // Les graduations : une par heure, plus longue tous les quarts.
+  c.strokeStyle = '#333';
+  for (let n = 0; n < 12; n++) {
+    const a = n * Math.PI / 6;
+    c.lineWidth = n % 3 === 0 ? 3 : 1;
+    c.beginPath(); c.moveTo(Math.sin(a) * (r - (n % 3 === 0 ? 14 : 9)), -Math.cos(a) * (r - (n % 3 === 0 ? 14 : 9))); c.lineTo(Math.sin(a) * (r - 4), -Math.cos(a) * (r - 4)); c.stroke();
+  }
+  // Les aiguilles : heures, minutes, secondes.
+  const aiguille = (tours, longueur, largeur, couleur) => {
+    const a = tours * 2 * Math.PI;
+    c.strokeStyle = couleur; c.lineWidth = largeur; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(0, 0); c.lineTo(Math.sin(a) * longueur, -Math.cos(a) * longueur); c.stroke();
+  };
+  aiguille(heure / 43200, r * 0.5, 5, '#222');
+  aiguille(heure / 3600, r * 0.75, 3, '#222');
+  aiguille(Math.floor(heure) / 60, r * 0.82, 1.5, '#d21e1e');
+  c.fillStyle = '#222'; c.beginPath(); c.arc(0, 0, 4, 0, 2 * Math.PI); c.fill();
+  c.restore();
+}
+
+// Le battement de l'horloge. Pendant un mouvement du pont ou une marche, c'est l'animation qui la mène.
+let dernierBattement = performance.now(), dernierDessin = 0, dernierRapport = 0;
+function battre(maintenant) {
+  const ecoule = (maintenant - dernierBattement) / 1000;
+  dernierBattement = maintenant;
+  if (etat && !occupe) {
+    // En pause, l'heure ne bouge plus, mais l'écran reste à jour.
+    // Elle s'arrête aussi tant qu'un choix est ouvert (anomalie, décision) : on a le temps de choisir.
+    const arretee = pause || Boolean(proposer.auChoix);
+    if (!arretee) heure += ecoule * VITESSE();
+    if (maintenant - dernierDessin > 200) { dernierDessin = maintenant; dessinerPlan(null); compteurs(); }
+    if (!arretee && maintenant - dernierRapport > 1000) { dernierRapport = maintenant; synchroniser(); }
+  }
+  requestAnimationFrame(battre);
+}
+
+// --- Le suivi des traitements -----------------------------------------------
+const NOMS_TRAITEMENTS = { strapping: 'cerclage', packing: 'emballage' };
+// Une ligne par traitement, la plus récente en haut. Les boutons portent ce qu'il faut pour agir :
+// data-agir dit quoi faire, data-poste et data-bobine sur quoi.
+function suivi() {
+  const nomZone = (poste) => ({ strapping: 'Cerclage', packing: 'Emballage' }[plan0.posts[poste - 1][2]]);
+  const humainLa = (poste) => etat.human && plan0.closable[etat.human.zone].name === nomZone(poste);
+  const bouton = (agir, t, libelle, actif = true) => `<button data-agir="${agir}" data-poste="${t.post}" data-bobine="${t.coil}"${actif && !occupe ? '' : ' disabled'}>${libelle}</button>`;
+  const lignes = (etat.log || []).slice(-20).reverse().map((t) => {
+    const quoi = `bob. ${t.coil} - ${NOMS_TRAITEMENTS[t.kind]}`;
+    if (t.anomaly) {
+      const anomalie = `anomalie "${libelle(plan0.anomalyTypes, t.anomaly)}"`;
+      if (t.decision) return `<div class="fini">${quoi} arrêté : ${anomalie}. Décision : ${libelle(plan0.decisions, t.decision)}, à ${hms(t.decided)}</div>`;
+      const aide = humainLa(t.post) ? '' : `<div>Fais entrer un humain dans la zone ${nomZone(t.post)} pour décider.</div>`;
+      return `<div class="alerte">${quoi} arrêté à ${hms(t.stopped)} : ${anomalie}. En attente de décision.${aide}<div>${bouton('decider', t, 'Décider', humainLa(t.post))}</div></div>`;
+    }
+    const mention = t.note ? ` (${t.note})` : '';
+    if (heure >= t.end) return `<div class="fini">${quoi} terminé à ${hms(t.end)}${mention}</div>`;
+    // Les boutons ne valent que pour le traitement encore posé sur son poste.
+    const courantLa = (etat.treatments || [])[t.post - 1];
+    const pilotable = courantLa && courantLa.coil === t.coil;
+    return `<div class="encours">${quoi} en cours${mention}, fin à ${hms(t.end)} (reste ${Math.ceil(t.end - heure)} s)`
+      + (pilotable ? `<div>${bouton('finir', t, 'Terminer')}${bouton('prolonger', t, '+ 60 s')}${bouton('anomalie', t, 'Anomalie')}</div>` : '') + '</div>';
+  });
+  el('suivi').innerHTML = lignes.join('') || 'Aucun traitement pour l\'instant.';
+}
+const libelle = (liste, cle) => (liste.find((e) => e.key === cle) || { label: cle }).label;
+
+// --- Le jugement d'une bobine par l'humain ----------------------------------
+// La bobine est-elle dans la zone où se trouve l'humain ?
+function humainPres(lieu) {
+  if (!etat.human || lieu.kind === 'wagon') return false;
+  const zone = plan0.closable[etat.human.zone], [x, y] = centreDe(lieu);
+  return x >= zone.x1 && x <= zone.x2 && y >= zone.y1 && y <= zone.y2;
+}
+const NOMS_SORTS = { accept: 'conforme', rework: 'retraitée', recondition: 'reconditionnée', second: 'déclassée', scrap: 'rebut' };
+
+// Les bobines qui ont un dossier (anomalie ou jugement) et qui sont encore dans la halle.
+function surveiller() {
+  const lignes = [];
+  for (const lieu of posees()) {
+    const dossier = (etat.cases || {})[lieu.numero];
+    if (!dossier || lieu.kind === 'wagon') continue;
+    const sort = dossier.decision ? NOMS_SORTS[dossier.decision] : 'en attente de décision';
+    const actif = humainPres(lieu) && !occupe;
+    lignes.push(`<div class="${dossier.decision ? '' : 'alerte'}">bob. ${lieu.numero} - ${libelle(plan0.anomalyTypes, dossier.anomaly)} - ${sort}<div>${nomDe(lieu)}</div>`
+      + `<div><button data-bobine="${lieu.numero}"${actif ? '' : ' disabled'}>${dossier.decision ? 'Revoir' : 'Décider'}</button></div></div>`);
+  }
+  el('surveiller').innerHTML = lignes.join('') || 'Aucune.';
+}
+
+// Ouvre le jugement d'une bobine. Sans dossier, on demande d'abord le défaut constaté.
+function juger(bobine) {
+  const dossier = (etat.cases || {})[bobine];
+  const decider = (type) => proposer(`Décision pour la bobine ${bobine}`, plan0.decisions,
+    (cle) => commander(`/api/coil/judge?coil=${bobine}&decision=${cle}${type ? '&type=' + type : ''}`, `Bobine ${bobine} : ${libelle(plan0.decisions, cle)}.`));
+  if (dossier) { decider(null); return; }
+  proposer(`Bobine ${bobine} : qu'a constaté l'humain ?`, [{ key: 'none', label: 'rien à signaler', effect: 'la bobine est conforme' }, ...plan0.anomalyTypes],
+    (cle) => (cle === 'none' ? commander(`/api/coil/judge?coil=${bobine}&decision=accept`, `Bobine ${bobine} : conforme.`) : decider(cle)));
+}
+
+// Une commande sur un traitement : on rapporte l'heure, on demande au serveur, on se recale.
+async function commander(route, dit) {
+  if (occupe) return;
+  occuper(true);
+  await synchroniser();
+  const reponse = await lire(route);
+  if (reponse.state) { etat = reponse.state; heure = Math.max(heure, etat.clock); }
+  occuper(false);
+  dessinerPlan(null);
+  compteurs();
+  await historique();
+  texte('consigne', reponse.ok ? dit : reponse.reason);
+}
+
+// Le panneau de choix : la liste des anomalies, ou celle des décisions.
+function proposer(titre, liste, auChoix) {
+  texte('choixtitre', titre);
+  el('choixliste').innerHTML = liste.map((e) => `<button data-cle="${e.key}">${e.label}${e.effect ? ' - ' + e.effect : ''}</button>`).join('');
+  el('choix').style.display = 'block';
+  proposer.auChoix = auChoix;
+}
+const fermerChoix = () => { el('choix').style.display = 'none'; proposer.auChoix = null; };
+
+// Le suivi est redessiné plusieurs fois par seconde : on écoute l'appui, pas le clic,
+// pour qu'un bouton remplacé entre-temps ne fasse pas perdre la commande.
+function ecouterSuivi() {
+  el('suivi').addEventListener('pointerdown', (evenement) => {
+    const b = evenement.target.closest('button');
+    if (!b || b.disabled) return;
+    const poste = Number(b.dataset.poste), bobine = Number(b.dataset.bobine);
+    if (b.dataset.agir === 'finir') commander('/api/treatment/finish?post=' + poste, `Traitement de la bobine ${bobine} terminé.`);
+    if (b.dataset.agir === 'prolonger') commander('/api/treatment/extend?post=' + poste, `Traitement de la bobine ${bobine} prolongé de 60 s.`);
+    if (b.dataset.agir === 'anomalie') proposer(`Anomalie sur la bobine ${bobine}`, plan0.anomalyTypes,
+      (cle) => commander(`/api/treatment/anomaly?post=${poste}&type=${cle}`, `Bobine ${bobine} en anomalie : le traitement est arrêté. Fais entrer un humain dans la zone pour décider.`));
+    if (b.dataset.agir === 'decider') proposer(`Décision pour la bobine ${bobine}`, plan0.decisions,
+      (cle) => commander(`/api/treatment/decide?coil=${bobine}&decision=${cle}`, `Bobine ${bobine} : ${libelle(plan0.decisions, cle)}.`));
+  });
+  el('choixliste').addEventListener('click', (evenement) => {
+    const b = evenement.target.closest('button');
+    if (!b || !proposer.auChoix) return;
+    // Le choix peut en ouvrir un second (le défaut, puis la décision) : on ferme avant d'agir.
+    const agir = proposer.auChoix;
+    fermerChoix();
+    agir(b.dataset.cle);
+  });
+  el('choixannuler').addEventListener('click', fermerChoix);
+  el('surveiller').addEventListener('pointerdown', (evenement) => {
+    const b = evenement.target.closest('button');
+    if (b && !b.disabled) juger(Number(b.dataset.bobine));
+  });
+}
+
+// --- Les informations au survol ---------------------------------------------
+let survol = null;      // le point de la halle sous la souris, en mètres
+let reglages = null;    // les réglages des traitements, /api/config
+const NOMS_ETATS = ['brute', 'cerclée', 'emballée'];
+const NOMS_POSTES = { strapping: 'cerclage', packing: 'emballage', check: 'vérification', scrap: 'rebuts' };
+
+// Le nom d'une place : "zone G1, rangée 2, berceau 7", "cerclage, poste 2", "wagon 3".
+function nomDe(lieu) {
+  if (lieu.kind === 'wagon') return 'wagon ' + lieu.index;
+  if (lieu.kind === 'post') {
+    const sorte = plan0.posts[lieu.index - 1][2];
+    return `${NOMS_POSTES[sorte]}, poste ${plan0.posts.slice(0, lieu.index).filter((p) => p[2] === sorte).length}`;
+  }
+  const [, , zone, rangee, colonne] = centreDe(lieu);
+  const ou = `zone ${plan0.zones[zone - 1].name}, rangée ${rangee}`;
+  return lieu.kind === 'cradle' ? `${ou}, berceau ${colonne}` : `${ou}, creux ${colonne}-${colonne + 1}`;
+}
+
+// La durée qu'aurait un traitement sur ce poste, pour une bobine de cette taille. 0 s'il ne traite pas.
+function dureeSur(poste, taille) {
+  const sorte = plan0.posts[poste - 1][2];
+  if (!reglages || !reglages[sorte]) return 0;
+  return reglages[sorte][taille - 1] * reglages.postFactor[poste - 1];
+}
+
+// Ce qu'on dit du traitement d'un poste : rien, en cours, ou terminé.
+function direTraitement(poste) {
+  const t = (etat.treatments || [])[poste - 1];
+  if (!t) return [];
+  const nom = NOMS_TRAITEMENTS[plan0.posts[poste - 1][2]];
+  const lignes = [`${nom} : début ${hms(t.start)}, fin ${hms(t.end)} (${Math.round(t.end - t.start)} s)`];
+  lignes.push(heure < t.end ? `en cours, reste ${Math.ceil(t.end - heure)} s` : 'terminé, la bobine peut repartir');
+  return lignes;
+}
+
+// Les lignes à afficher pour le point (x, y). La première est le titre.
+function decrire(x, y) {
+  const dans = (r) => x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2;
+  // L'humain.
+  if (etat.human) {
+    const lui = marcheur || reposDe(etat.human.zone);
+    if (Math.hypot(x - lui.x, y - lui.y) < 1.5) return ['Humain', `dans la zone ${plan0.closable[etat.human.zone].name}`, 'la zone est fermée au pont tant qu\'il y est'];
+  }
+  // Une bobine.
+  const lieu = bobineEn(x, y);
+  if (lieu) {
+    const n = bobineDe(lieu), taille = tailleDe(n);
+    const lignes = [`Bobine ${n}`, `${['petite', 'moyenne', 'grosse'][taille - 1]}, ${String(diametreDe(n)).replace('.', ',')} m de diamètre`,
+      `état : ${NOMS_ETATS[statutDe(n)]}${verifiee(n) ? ', vérifiée' : ''}`, `place : ${nomDe(lieu)}`];
+    const sort = etat.flags && etat.flags[n];
+    if (sort === 'blocked') lignes.push('EN ANOMALIE : attend la décision d\'un humain', 'le pont ne peut pas la prendre');
+    if (sort === 'scrap') lignes.push('REBUT : plus de traitement, pas de départ en train');
+    if (sort === 'second') lignes.push('déclassée : second choix');
+    const dossier = (etat.cases || {})[n];
+    if (dossier) lignes.push(`dossier : ${libelle(plan0.anomalyTypes, dossier.anomaly)}, ${dossier.decision ? 'décision "' + libelle(plan0.decisions, dossier.decision) + '" à ' + hms(dossier.at) : 'en attente'}`);
+    if (humainPres(lieu)) lignes.push('clique pour la faire juger par l\'humain');
+    if (lieu.kind === 'post') lignes.push(...direTraitement(lieu.index));
+    return lignes;
+  }
+  // Un poste vide.
+  for (let n = 0; n < plan0.posts.length; n++) {
+    const [px, py, sorte] = plan0.posts[n];
+    if (Math.abs(x - px) > 1.3 || Math.abs(y - py) > 1) continue;
+    const lignes = [`Poste : ${nomDe({ kind: 'post', index: n + 1 })}`, 'libre'];
+    if (reglages && reglages[sorte]) {
+      lignes.push(`coefficient ${String(reglages.postFactor[n]).replace('.', ',')}`);
+      lignes.push('durée : ' + [1, 2, 3].map((t) => Math.round(dureeSur(n + 1, t)) + ' s').join(' / ') + ' (petite / moyenne / grosse)');
+    } else lignes.push(sorte === 'scrap' ? 'reçoit les bobines au rebut, de toute taille' : 'aucun traitement : un humain vient vérifier');
+    return lignes;
+  }
+  // Un wagon.
+  if (etat.train) for (let w = 0; w < plan0.wagons.length; w++) {
+    const [wx, wy] = plan0.wagons[w];
+    if (Math.abs(x - wx) <= plan0.wagonLength / 2 && Math.abs(y - wy) <= plan0.wagonWidth / 2) return [`Wagon ${w + 1}`, 'vide', 'ne reçoit que des bobines emballées'];
+  }
+  // Le pont au repos, et son garage.
+  if (!courant && etat.crane && Math.hypot(x - etat.crane.x, y - etat.crane.y) < 1.5) return ['Pont roulant', `crochet en x = ${etat.crane.x.toFixed(1)} m, y = ${etat.crane.y.toFixed(1)} m`, 'au repos'];
+  if (Math.hypot(x - plan0.parking[0], y - plan0.parking[1]) < 2) return ['Garage du pont', 'le bouton "Ranger le pont" l\'y envoie, crochet en haut'];
+  // Une porte.
+  for (const porte of plan0.doors) {
+    if (Math.abs(x - porte.x) < 1.2 && Math.abs(y - porte.y) <= porte.width / 2) return [`Porte : ${porte.name === 'Pietons' ? 'piétons' : porte.name}`, 'pas encore pilotée'];
+  }
+  // Une zone où un humain peut entrer : rangement, cerclage, emballage, vérification.
+  for (let z = 0; z < plan0.closable.length; z++) {
+    const zone = plan0.closable[z];
+    if (!dans(zone)) continue;
+    const lignes = [`Zone ${zone.name}`];
+    if (z < plan0.zones.length) {
+      const compte = (places, plans) => { let pris = 0, total = 0; plans.forEach((p, n) => { if (p[2] === z + 1) { total += 1; if (places[n]) pris += 1; } }); return `${pris} / ${total}`; };
+      lignes.push(`prévue pour les ${NOMS_TAILLES[plan0.zones[z].size]}`, `berceaux occupés : ${compte(etat.cradles, plan0.cradles)}`, `creux occupés : ${compte(etat.saddles, plan0.saddles)}`);
+    }
+    lignes.push(etat.human && etat.human.zone === z ? 'FERMÉE : un humain y travaille' : 'ouverte au pont');
+    return lignes;
+  }
+  for (const zone of plan0.areas) if (zone.kind === 'truck' && dans(zone)) return [`Place de camion ${zone.name}`, 'pas encore active'];
+  if (Math.abs(y - plan0.wagons[0][1]) < 2.4) return ['Voie ferrée', etat.train ? `train présent, ${etat.wagons.filter((b) => b).length} bobines` : 'pas de train'];
+  return ['Halle', `x = ${x.toFixed(1)} m, y = ${y.toFixed(1)} m`];
+}
+
+function informer() {
+  if (!survol) return;
+  const [titre, ...lignes] = decrire(survol.x, survol.y);
+  el('infos').innerHTML = `<div class="titre">${titre}</div>` + lignes.map((l) => `<div>${l}</div>`).join('');
 }
 
 // --- L'humain -------------------------------------------------------------
@@ -386,7 +750,8 @@ function marcher(points, auPassage) {
     const total = longueurs.reduce((a, b) => a + b, 0);
     let fait = 0, avant = performance.now();
     const image = (maintenant) => {
-      fait += (maintenant - avant) / 1000 * VITESSE_HUMAIN * Number(el('vitesse').value);
+      fait += (maintenant - avant) / 1000 * VITESSE_HUMAIN * VITESSE();
+      heure += (maintenant - avant) / 1000 * VITESSE();      // l'horloge avance pendant qu'il marche
       avant = maintenant;
       let reste = Math.min(fait, total), n = 0;
       while (n < longueurs.length - 1 && reste > longueurs[n]) { reste -= longueurs[n]; n += 1; }
@@ -394,6 +759,7 @@ function marcher(points, auPassage) {
       marcheur = { x: points[n][0] + (points[n + 1][0] - points[n][0]) * part, y: points[n][1] + (points[n + 1][1] - points[n][1]) * part, pas: fait };
       if (auPassage) auPassage(marcheur);
       dessinerPlan(null);
+      compteurs();
       if (fait < total) { requestAnimationFrame(image); return; }
       marcheur = null;
       termine();
@@ -405,6 +771,7 @@ function marcher(points, auPassage) {
 async function humainEntre() {
   if (occupe) return;
   occuper(true);
+  await synchroniser();
   const rang = Number(el('zonehumain').value);
   const reponse = await lire('/api/human/enter?zone=' + rang);
   if (!reponse.ok) { occuper(false); texte('consigne', reponse.reason); return; }
@@ -420,6 +787,7 @@ async function humainEntre() {
       if (Math.abs(x - lui.x) < 1.2 && Math.abs(y - lui.y) < 2.0) etat.verified[lieu.numero] = true;
     }
   });
+  await synchroniser();
   await fin();
   texte('consigne', `L'humain est dans la zone ${zone.name} : elle est fermée au pont. Le pont peut travailler ailleurs.`);
 }
@@ -427,6 +795,7 @@ async function humainEntre() {
 async function humainSort() {
   if (occupe) return;
   occuper(true);
+  await synchroniser();
   const reponse = await lire('/api/human/leave');
   if (!reponse.ok) { occuper(false); texte('consigne', reponse.reason); return; }
   // La zone reste fermée tant qu'il n'a pas passé la porte.
@@ -436,6 +805,7 @@ async function humainSort() {
   const retour = cheminDe(rang).reverse();
   marcheur = { x: retour[0][0], y: retour[0][1], pas: 0 };
   await marcher(retour);
+  await synchroniser();
   await fin();
   texte('consigne', `Zone ${plan0.closable[rang].name} rouverte.`);
 }
@@ -464,6 +834,9 @@ function dessinerTravee(crochet) {
     // Emballée : un contour brun épais. Cerclée : un trait noir sur le flanc.
     tctx.strokeStyle = statutDe(numero) >= 2 ? BRUN : '#123'; tctx.lineWidth = statutDe(numero) >= 2 ? 3 : 1; tctx.stroke();
     if (statutDe(numero) >= 1) { tctx.strokeStyle = '#000'; tctx.lineWidth = 2; tctx.beginPath(); tctx.moveTo(x * echelle, Z(sommet)); tctx.lineTo(x * echelle, Z(sommet - 2 * r)); tctx.stroke(); }
+    const sort = etat.flags && etat.flags[numero];
+    if (sort === 'blocked') { tctx.strokeStyle = '#ff2a1a'; tctx.lineWidth = 3; tctx.beginPath(); tctx.arc(x * echelle, Z(sommet - r), r * echelle + 3, 0, 2 * Math.PI); tctx.stroke(); }
+    if (sort === 'scrap') { const cx = x * echelle, cy = Z(sommet - r), d = r * echelle * 0.7; tctx.strokeStyle = '#000'; tctx.lineWidth = 3; tctx.beginPath(); tctx.moveTo(cx - d, cy - d); tctx.lineTo(cx + d, cy + d); tctx.moveTo(cx + d, cy - d); tctx.lineTo(cx - d, cy + d); tctx.stroke(); }
     if (verifiee(numero)) { tctx.fillStyle = '#12b84a'; tctx.beginPath(); tctx.arc(x * echelle, Z(sommet) - 5, 3, 0, 2 * Math.PI); tctx.fill(); }
     tctx.strokeStyle = '#123'; tctx.lineWidth = 1;
     tctx.fillStyle = '#fff';
@@ -538,6 +911,10 @@ function dessinerProfil(crochet) {
 }
 
 function compteurs() {
+  cadran();
+  suivi();
+  surveiller();
+  informer();
   texte('halle', etat.cradles.concat(etat.saddles, etat.posts).filter((b) => b).length + ' bobines');
   texte('surtrain', etat.train ? etat.wagons.filter((b) => b).length + ' bobines' : 'pas de train');
 }
@@ -546,13 +923,18 @@ function compteurs() {
 function prendre(m) {
   if (!m.coil) return;
   placesDe(m.fromKind)[m.from - 1] = 0;
+  if (m.fromKind === 'post') etat.treatments[m.from - 1] = null;
   portee = m.coil;
 }
 
 function poser(m) {
   if (!m.coil) return;
   placesDe(m.toKind)[m.to - 1] = m.coil;
-  etat.status[m.coil] = m.status;      // sur un poste, la bobine vient d'être traitée
+  etat.status[m.coil] = m.status;
+  // Sur un poste qui traite, le traitement commence à la pose et finit à "ready".
+  if (m.toKind === 'post') etat.treatments[m.to - 1] = m.ready > 0 ? { coil: m.coil, before: m.before, start: m.start + m.time, end: m.ready } : null;
+  if (m.toKind === 'post' && m.ready > 0) (etat.log = etat.log || []).push({ coil: m.coil, kind: plan0.posts[m.to - 1][2], post: m.to, start: m.start + m.time, end: m.ready });
+  dernier = m;
   portee = null;
 }
 
@@ -571,6 +953,10 @@ function image(maintenant) {
   const t = Math.min(courant.time, (maintenant - debut) / 1000 * Number(el('vitesse').value));
   if (!courant.pris && t >= courant.pickTime) { prendre(courant); courant.pris = true; }
   const crochet = positionA(t);
+  heure = courant.start + t;
+  // Le pont attend au-dessus d'un poste que le traitement finisse.
+  const attend = courant.wait > 0 && t >= courant.pickTime - courant.wait && t < courant.pickTime;
+  texte('mouvement', (courant.coil ? `${rang} / ${nombre}, bobine ${courant.coil}` : 'à vide') + (attend ? ' - attend la fin du traitement' : ''));
   dessinerPlan(crochet);
   dessinerProfil(crochet);
   compteurs();
@@ -584,16 +970,22 @@ function image(maintenant) {
 async function fin() {
   // On se recale sur l'état du serveur, qui fait foi.
   etat = (await lire('/api/state')).state;
+  heure = etat.clock;
   occuper(false);
   dessinerPlan(null);
   compteurs();
   await historique();
-  texte('consigne', 'Terminé. Clique une bobine puis sa destination, ou utilise les boutons.');
+  // Si le dernier mouvement a lancé un traitement, on dit quand il commence et quand il finit.
+  const lance = dernier && dernier.toKind === 'post' && dernier.ready > 0;
+  texte('consigne', lance
+    ? `Bobine ${dernier.coil} posée au ${NOMS_TRAITEMENTS[plan0.posts[dernier.to - 1][2]]} : début ${hms(dernier.start + dernier.time)}, fin prévue ${hms(dernier.ready)}. L'horloge tourne.`
+    : 'Terminé. Clique une bobine puis sa destination, ou utilise les boutons.');
+  dernier = null;
 }
 
 function occuper(oui) {
   occupe = oui;
-  for (const id of ['train', 'decharger', 'preparer', 'charger', 'vider', 'zonehumain']) el(id).disabled = oui;
+  for (const id of ['train', 'decharger', 'preparer', 'charger', 'garer', 'vider', 'zonehumain', 'pause']) el(id).disabled = oui;
   // Un seul humain à la fois : il entre s'il n'y en a pas, il sort s'il y en a un.
   el('entrer').disabled = oui || Boolean(etat && etat.human);
   el('sortir').disabled = oui || !(etat && etat.human);
@@ -611,16 +1003,18 @@ async function operation(route, attente) {
   if (occupe) return;
   occuper(true);
   texte('consigne', attente);
+  await synchroniser();
   const reponse = await lire(route);
   if (!reponse.ok) {
-    if (reponse.state) etat = reponse.state;
+    if (reponse.state) { etat = reponse.state; heure = etat.clock; }
     occuper(false);
     dessinerPlan(null); compteurs();
     texte('consigne', reponse.reason);
     return;
   }
-  if (!reponse.moves) { etat = reponse.state; occuper(false); courant = null; dessinerPlan(null); dessinerProfil(null); compteurs(); await historique(); texte('consigne', 'Fait.'); return; }
+  if (!reponse.moves) { etat = reponse.state; heure = etat.clock; occuper(false); courant = null; dessinerPlan(null); dessinerProfil(null); compteurs(); await historique(); texte('consigne', 'Fait.'); return; }
   etat = copie(reponse.before);
+  heure = etat.clock;
   if (route === '/api/load') { etat.train = true; if (reponse.before.wagons.every((b) => b) || !reponse.before.train) etat.wagons = etat.wagons.map(() => 0); }
   texte('consigne', `${reponse.moves.length} mouvements calculés par le Fortran. Le pont travaille...`);
   animer(reponse.moves);
@@ -630,7 +1024,7 @@ async function historique() {
   const reponse = await lire('/api/history');
   texte('total', reponse.total);
   el('historique').innerHTML = reponse.lines.slice(0, 20).map((l) =>
-    `<tr><td>${new Date(l.date).toLocaleTimeString('fr-FR')}</td><td>${l.operation}</td><td>${l.coil}</td><td>${l.size || ''}</td><td>${l.status || ''}</td><td>${l.from}</td><td>${l.to}</td><td>${l.seconds === '' ? '' : l.seconds + ' s'}</td></tr>`).join('');
+    `<tr><td>${l.clock === undefined ? new Date(l.date).toLocaleTimeString('fr-FR') : hms(l.clock)}</td><td>${l.operation}</td><td>${l.coil}</td><td>${l.size || ''}</td><td>${l.status || ''}</td><td>${l.from}</td><td>${l.to}</td><td>${l.seconds === '' ? '' : l.seconds + ' s'}</td></tr>`).join('');
 }
 
 el('rangee').addEventListener('change', () => { if (!courant || occupe === false) dessinerPlan(null); });
@@ -638,6 +1032,17 @@ el('train').addEventListener('click', () => operation('/api/train', 'Le train ar
 el('decharger').addEventListener('click', () => operation('/api/unload', 'Calcul du déchargement...'));
 el('preparer').addEventListener('click', () => operation('/api/prepare', 'Calcul de la préparation...'));
 el('charger').addEventListener('click', () => operation('/api/load', 'Calcul du chargement...'));
+el('garer').addEventListener('click', () => operation('/api/park', 'Calcul du trajet vers le garage...'));
+el('pause').addEventListener('click', () => { pause = !pause; texte('pause', pause ? 'Reprendre' : 'Pause'); dernierBattement = performance.now(); });
+// Le choix du cadran est gardé d'une visite à l'autre, quand le navigateur le permet.
+el('cadran').addEventListener('change', () => { try { localStorage.setItem('foloso-cadran', el('cadran').value); } catch { /* sans importance */ } cadran(); });
+// Le survol : on retient le point, et le panneau se met à jour avec l'horloge.
+plan.addEventListener('mousemove', (evenement) => {
+  if (!plan0) return;
+  const cadre = plan.getBoundingClientRect();
+  survol = { x: (evenement.clientX - cadre.left) * plan.width / cadre.width / echelle, y: (evenement.clientY - cadre.top) * plan.height / cadre.height / echelle };
+  informer();
+});
 el('entrer').addEventListener('click', humainEntre);
 el('sortir').addEventListener('click', humainSort);
 el('vider').addEventListener('click', () => { if (confirm('Vider la halle et effacer l\'historique ?')) operation('/api/reset', 'Remise à zéro...'); });
@@ -665,6 +1070,9 @@ plan.addEventListener('click', async (evenement) => {
     return;
   }
 
+  // Une bobine de la zone où travaille l'humain : on la juge, on ne la déplace pas.
+  if (!depart && lieu && humainPres(lieu)) { juger(bobineDe(lieu)); return; }
+
   if (!depart && lieu) {
     choix = lieu;
     courant = null;
@@ -674,6 +1082,7 @@ plan.addEventListener('click', async (evenement) => {
   }
 
   if (!depart) { depart = point; courant = null; dessinerPlan(null); texte('consigne', 'Départ posé. Clique l\'arrivée.'); return; }
+  await synchroniser();
   const reponse = await lire(`/api/path?x1=${depart.x}&y1=${depart.y}&x2=${point.x}&y2=${point.y}`);
   depart = null;
   if (!reponse.ok) { texte('consigne', reponse.reason); dessinerPlan(null); return; }
@@ -684,6 +1093,9 @@ plan.addEventListener('click', async (evenement) => {
   try {
     plan0 = await lire('/api/layout');
     etat = (await lire('/api/state')).state;
+    heure = etat.clock;
+    reglages = await lire('/api/config');
+    try { el('cadran').value = localStorage.getItem('foloso-cadran') || 'digitale'; } catch { /* sans importance */ }
     echelle = plan.width / plan0.length;
     preparerGauches();
     // Le choix de la rangée : une ligne par rangée de la halle, du haut vers la voie.
@@ -697,6 +1109,9 @@ plan.addEventListener('click', async (evenement) => {
     compteurs();
     await historique();
     texte('consigne', 'Fais arriver un train plein, décharge-le, prépare des bobines, puis charge-les. Ou clique une bobine, puis l\'endroit où la poser.');
+    ecouterSuivi();
+    dernierBattement = performance.now();
+    requestAnimationFrame(battre);
   } catch {
     texte('consigne', 'Le serveur ne répond pas.');
   }
