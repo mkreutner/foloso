@@ -13,47 +13,59 @@ const DATA = path.join(__dirname, 'data');
 const STATE_FILE = path.join(DATA, 'etat.json');
 const HISTORY_FILE = path.join(DATA, 'historique.json');
 const FORTRAN_FILE = path.join(DATA, 'etat.txt');
-// Les réglages : le fichier en cours, que le Fortran relit à chaque appel, et les valeurs par défaut du dépôt.
-const CONFIG_FILE = path.join(DATA, 'config.nml');
-const DEFAULT_CONFIG = path.join(__dirname, 'config', 'defaut.nml');
+// Deux fichiers de configuration, que le Fortran relit à chaque appel : la halle et les traitements.
+// Pour chacun, la copie de travail est dans data, et la version par défaut dans config, suivie par git.
+const HALL_FILE = path.join(DATA, 'halle.nml');
+const DEFAULT_HALL = path.join(__dirname, 'config', 'halle.nml');
+// La halle en service : la dernière version de data/halle.nml que le Fortran a acceptée.
+// Tant qu'on n'a pas rechargé, modifier data/halle.nml ne change donc rien aux calculs.
+const ACTIVE_HALL = path.join(DATA, 'halle.en-service.nml');
+const CONFIG_FILE = path.join(DATA, 'traitements.nml');
+const DEFAULT_CONFIG = path.join(__dirname, 'config', 'traitements.nml');
 
 fs.mkdirSync(DATA, { recursive: true });
+// Les réglages des traitements s'appelaient config.nml : on garde ceux qui existent.
+const OLD_CONFIG = path.join(DATA, 'config.nml');
+if (fs.existsSync(OLD_CONFIG) && !fs.existsSync(CONFIG_FILE)) fs.renameSync(OLD_CONFIG, CONFIG_FILE);
 if (!fs.existsSync(CONFIG_FILE)) fs.copyFileSync(DEFAULT_CONFIG, CONFIG_FILE);
+if (!fs.existsSync(HALL_FILE)) fs.copyFileSync(DEFAULT_HALL, HALL_FILE);
 
-// La géométrie de la halle vient du Fortran : les valeurs ne sont écrites qu'à un endroit, src/const.f90.
+// La géométrie de la halle vient du Fortran, qui la lit dans data/halle.nml : aucun nombre de la
+// halle n'est écrit ici. "layout" est remplacé quand on recharge la halle.
+const ENV = () => ({ ...process.env, FOLOSO_HALL: ACTIVE_HALL, FOLOSO_CONFIG: CONFIG_FILE });
 let layout;
-try {
-  layout = JSON.parse(execFileSync(EXE, ['layout'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }));
-} catch (error) {
-  console.error('Le programme Fortran est introuvable ou ne repond pas : ' + EXE);
-  console.error('Compile-le d\'abord : just build');
-  process.exit(1);
-}
-const WAGONS = layout.wagons.length, CRADLES = layout.cradles.length, SADDLES = layout.saddles.length, POSTS = layout.posts.length;
-// Un wagon, un berceau (au sol), un creux (au sol + 1), un poste de cerclage ou d'emballage.
+let WAGONS, CRADLES, SADDLES, POSTS;
+// Un wagon, un berceau (au sol), un creux (au sol + 1), un poste.
 const KINDS = ['wagon', 'cradle', 'saddle', 'post'];
-
-// Les zones où un humain peut entrer : les zones de rangement, le cerclage, l'emballage, la vérification.
-// Chacune a un nom et un rectangle en mètres. La page les reçoit avec la géométrie.
-const AREA_NAMES = { strapping: 'Cerclage', packing: 'Emballage', check: 'Vérification', scrap: 'Rebuts' };
 const POST_NAMES = { strapping: 'cerclage', packing: 'emballage', check: 'vérification', scrap: 'rebuts' };
-layout.closable = layout.zones.map((zone) => ({
-  name: zone.name,
-  x1: zone.start, y1: zone.y - layout.rowPitch / 2,
-  x2: zone.end, y2: zone.y + (zone.rows - 0.5) * layout.rowPitch,
-})).concat(layout.areas.filter((area) => AREA_NAMES[area.kind]).map((area) => ({
-  name: AREA_NAMES[area.kind], x1: area.x1, y1: area.y1, x2: area.x2, y2: area.y2,
-})));
+
+// Adopte une géométrie rendue par "pont layout", et y ajoute ce que le serveur en déduit.
+function adopt(raw) {
+  layout = raw;
+  WAGONS = layout.wagons.length; CRADLES = layout.cradles.length; SADDLES = layout.saddles.length; POSTS = layout.posts.length;
+  // Les zones où un humain peut entrer : les zones de rangement, et les autres zones sauf les places de camion.
+  // Chacune a un nom et un rectangle en mètres. La page les reçoit avec la géométrie.
+  layout.closable = layout.zones.map((zone) => ({
+    name: zone.name,
+    x1: zone.start, y1: zone.y - layout.rowPitch / 2,
+    x2: zone.end, y2: zone.y + (zone.rows - 0.5) * layout.rowPitch,
+  })).concat(layout.areas.filter((area) => area.kind !== 'truck').map((area) => ({
+    name: area.name, x1: area.x1, y1: area.y1, x2: area.x2, y2: area.y2,
+  })));
+  layout.anomalyTypes = ANOMALY_TYPES;
+  layout.decisions = DECISIONS;
+}
+
 // Les anomalies qu'on peut déclencher pendant un traitement, et les décisions qu'un humain peut prendre ensuite.
 // La page les reçoit avec la géométrie.
-layout.anomalyTypes = [
+const ANOMALY_TYPES = [
   { key: 'strap', label: 'cerclage détendu' },
   { key: 'telescope', label: 'télescopage' },
   { key: 'laps', label: 'spires lâches' },
   { key: 'edges', label: 'bords abîmés' },
   { key: 'wrap', label: 'emballage endommagé' },
 ];
-layout.decisions = [
+const DECISIONS = [
   { key: 'accept', label: 'conforme', effect: 'fausse alerte : le traitement repart du début' },
   { key: 'rework', label: 'à retraiter', effect: 'le traitement repart du début' },
   { key: 'recondition', label: 'à reconditionner', effect: 'la bobine redevient brute : tout est à refaire' },
@@ -61,6 +73,22 @@ layout.decisions = [
   { key: 'scrap', label: 'rebut', effect: 'plus de traitement, pas de départ en train' },
 ];
 const labelOf = (list, key) => (list.find((item) => item.key === key) || {}).label;
+
+try {
+  const raw = JSON.parse(execFileSync(EXE, ['layout'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: { ...ENV(), FOLOSO_HALL: HALL_FILE } }));
+  if (raw.ok === false) {
+    console.error('La halle decrite dans ' + HALL_FILE + ' est refusee par le Fortran :');
+    console.error('  ' + raw.reason);
+    console.error('Corrige ce fichier, ou supprime-le pour repartir de la halle par defaut.');
+    process.exit(1);
+  }
+  fs.copyFileSync(HALL_FILE, ACTIVE_HALL);
+  adopt(raw);
+} catch (error) {
+  console.error('Le programme Fortran est introuvable ou ne repond pas : ' + EXE);
+  console.error('Compile-le d\'abord : just build');
+  process.exit(1);
+}
 const inside = (zone, x, y) => x >= zone.x1 && x <= zone.x2 && y >= zone.y1 && y <= zone.y2;
 
 // Une place en halle est un berceau, un creux ou un poste. Chacune porte une bobine, ou 0.
@@ -71,7 +99,7 @@ const emptyState = () => ({
   cradles: Array(CRADLES).fill(0),
   saddles: Array(SADDLES).fill(0),
   posts: Array(POSTS).fill(0),
-  crane: { x: 4, y: 4 },
+  crane: { x: layout.home[0], y: layout.home[1] },
   sizes: {},            // taille de chaque bobine : 1 petite, 2 moyenne, 3 grosse
   status: {},           // état de chaque bobine : absent ou 0 brute, 1 cerclée, 2 emballée
   verified: {},         // les bobines qu'un humain a vérifiées
@@ -97,25 +125,34 @@ function readJson(file, fallback) {
 // L'état est relu au démarrage : on retrouve la halle comme on l'a laissée.
 let state = readJson(STATE_FILE, emptyState());
 let history = readJson(HISTORY_FILE, []);
-// Un état d'avant les zones, ou d'une autre géométrie, n'est plus lisible : la halle repart vide.
-if (!Array.isArray(state.cradles) || state.cradles.length !== CRADLES
-  || !Array.isArray(state.saddles) || state.saddles.length !== SADDLES || state.wagons.length !== WAGONS) {
-  console.log('Etat garde illisible avec cette halle : on repart d\'une halle vide.');
-  state = emptyState();
-  history = [];
+// Ajuste l'état gardé à la halle en cours. Rend vrai s'il a fallu repartir d'une halle vide.
+function fitState() {
+  let emptied = false;
+  // Un état d'une autre géométrie n'est plus lisible : la halle repart vide.
+  if (!Array.isArray(state.cradles) || state.cradles.length !== CRADLES
+    || !Array.isArray(state.saddles) || state.saddles.length !== SADDLES
+    || !Array.isArray(state.wagons) || state.wagons.length !== WAGONS
+    || (Array.isArray(state.posts) && state.posts.length > POSTS)) {
+    state = emptyState();
+    history = [];
+    emptied = true;
+  }
+  // Les nouveaux postes s'ajoutent à la fin de la liste : un état qui en a moins est complété, pas effacé.
+  const padded = (list, filler) => (Array.isArray(list) && list.length <= POSTS ? list.concat(Array(POSTS - list.length).fill(filler)) : Array(POSTS).fill(filler));
+  state.posts = padded(state.posts, 0);
+  state.treatments = padded(state.treatments, null);
+  // Un humain dans une zone qui n'existe plus, un pont hors de la halle : on les ramène.
+  if (state.human === undefined || (state.human && !layout.closable[state.human.zone])) state.human = null;
+    if (!state.crane || state.crane.x > layout.length || state.crane.y > layout.width) state.crane = { x: layout.home[0], y: layout.home[1] };
+  return emptied;
 }
-// Un état d'avant les postes reste lisible : les postes sont vides et toutes les bobines sont brutes.
-// Les nouveaux postes s'ajoutent à la fin de la liste : un état qui en a moins est complété, pas effacé.
-const padded = (list, filler) => (Array.isArray(list) && list.length <= POSTS ? list.concat(Array(POSTS - list.length).fill(filler)) : Array(POSTS).fill(filler));
-state.posts = padded(state.posts, 0);
+if (fitState()) console.log('Etat garde illisible avec cette halle : on repart d\'une halle vide.');
 if (!state.status) state.status = {};
 if (!state.verified) state.verified = {};
 if (!Number.isFinite(state.clock)) state.clock = 0;
-state.treatments = padded(state.treatments, null);
 if (!Array.isArray(state.log)) state.log = [];
 if (!state.flags) state.flags = {};
 if (!state.cases) state.cases = {};
-if (state.human === undefined || (state.human && !layout.closable[state.human.zone])) state.human = null;
 const SIZE_NAMES = ['', 'petite', 'moyenne', 'grosse'];
 const sizeOf = (coil) => state.sizes[coil] || 2;
 const STATUS_NAMES = ['brute', 'cerclée', 'emballée'];
@@ -152,10 +189,11 @@ function writeFortranState() {
   fs.writeFileSync(FORTRAN_FILE, lines.join('\n') + '\n');
 }
 
-// Appelle le programme Fortran. Il lit ses réglages dans le fichier désigné par FOLOSO_CONFIG.
-function fortran(args, configFile = CONFIG_FILE) {
+// Appelle le programme Fortran. Il lit la halle dans le fichier désigné par FOLOSO_HALL,
+// et les réglages des traitements dans celui que désigne FOLOSO_CONFIG.
+function fortran(args, configFile = CONFIG_FILE, hallFile = ACTIVE_HALL) {
   return new Promise((resolve) => {
-    const options = { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, FOLOSO_CONFIG: configFile } };
+    const options = { maxBuffer: 64 * 1024 * 1024, env: { ...ENV(), FOLOSO_CONFIG: configFile, FOLOSO_HALL: hallFile } };
     execFile(EXE, args, options, (error, stdout) => {
       if (error) { resolve({ ok: false, reason: 'Le programme Fortran ne repond pas : ' + error.message }); return; }
       try { resolve(JSON.parse(stdout)); } catch { resolve({ ok: false, reason: 'Reponse illisible du programme Fortran.' }); }
@@ -408,13 +446,13 @@ function configText(strapping, packing, factors) {
   const list = (values) => values.map((value) => String(Number(value))).join(', ');
   return [
     '! FoLoSo - réglages des traitements. Écrit par la page de paramétrage.',
-    '! Les valeurs par défaut sont dans config/defaut.nml.',
+    '! Les valeurs par défaut sont dans config/traitements.nml.',
     '&treatments',
     '  ! Durée de base d\'un cerclage, en secondes : petite, moyenne, grosse.',
     `  strapping = ${list(strapping)}`,
     '  ! Durée de base d\'un emballage, en secondes : petite, moyenne, grosse.',
     `  packing = ${list(packing)}`,
-    '  ! Coefficient de chaque poste, dans l\'ordre de const.f90.',
+    '  ! Coefficient de chaque poste, dans l\'ordre des postes de la halle (halle.nml).',
     `  post_factor = ${list(factors)}`,
     '/',
     '',
@@ -441,6 +479,36 @@ async function saveConfig(url) {
   return verdict;
 }
 
+// --- La halle ---------------------------------------------------------------
+// Recharge la halle depuis data/halle.nml. Le Fortran la lit et la contrôle ;
+// s'il la refuse, la halle en cours reste en place.
+async function reloadHall() {
+  const raw = await fortran(['layout'], CONFIG_FILE, HALL_FILE);
+  if (raw.ok === false) return { ok: false, reason: raw.reason };
+  fs.copyFileSync(HALL_FILE, ACTIVE_HALL);
+  adopt(raw);
+  const emptied = fitState();
+  save();
+  return { ok: true, emptied };
+}
+
+// Ce que la page de paramétrage montre de la halle : le texte du fichier et quelques comptes.
+function hallSummary(extra = {}) {
+  return {
+    ok: true,
+    file: path.relative(__dirname, HALL_FILE),
+    text: fs.readFileSync(HALL_FILE, 'utf8'),
+    isDefault: fs.readFileSync(HALL_FILE, 'utf8') === fs.readFileSync(DEFAULT_HALL, 'utf8'),
+    // Le fichier a-t-il changé depuis le dernier rechargement ?
+    pending: fs.readFileSync(HALL_FILE, 'utf8') !== fs.readFileSync(ACTIVE_HALL, 'utf8'),
+    length: layout.length, width: layout.width, top: layout.top,
+    zones: layout.zones, areas: layout.areas,
+    cradles: CRADLES, saddles: SADDLES, posts: POSTS, wagons: WAGONS, doors: layout.doors.length,
+    stored: state.cradles.concat(state.saddles, state.posts).filter((coil) => coil !== 0).length,
+    ...extra,
+  };
+}
+
 function send(response, code, body) {
   response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify(body));
@@ -460,6 +528,7 @@ const server = http.createServer(async (request, response) => {
     fs.createReadStream(SETTINGS_PAGE).pipe(response);
     return;
   }
+  if (route === '/api/hall') { send(response, 200, hallSummary()); return; }
   // Les réglages : lire (le Fortran relit le fichier), enregistrer, revenir aux valeurs par défaut.
   if (route === '/api/config') { send(response, 200, await fortran(['config'])); return; }
   if (route === '/api/config/save') { send(response, 200, await saveConfig(url)); return; }
@@ -497,7 +566,7 @@ const server = http.createServer(async (request, response) => {
 
   // Les routes qui changent l'état : une seule à la fois.
   const guarded = ['/api/train', '/api/unload', '/api/load', '/api/prepare', '/api/park', '/api/move', '/api/reset', '/api/human/enter', '/api/human/leave',
-    '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge'];
+    '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge', '/api/hall/reload', '/api/hall/default'];
   if (guarded.includes(route)) {
     if (busy) { send(response, 409, { ok: false, reason: 'Un calcul est deja en cours.' }); return; }
     busy = true;
@@ -534,6 +603,13 @@ const server = http.createServer(async (request, response) => {
         send(response, 200, raiseAnomaly(Number(url.searchParams.get('post')), url.searchParams.get('type')));
       } else if (route === '/api/treatment/decide') {
         send(response, 200, await decide(Number(url.searchParams.get('coil')), url.searchParams.get('decision')));
+      } else if (route === '/api/hall/reload' || route === '/api/hall/default') {
+        // "Par défaut" recopie d'abord la halle du dépôt. Si le rechargement échoue, on remet le fichier d'avant.
+        const before = fs.readFileSync(HALL_FILE, 'utf8');
+        if (route === '/api/hall/default') fs.copyFileSync(DEFAULT_HALL, HALL_FILE);
+        const result = await reloadHall();
+        if (!result.ok && route === '/api/hall/default') fs.writeFileSync(HALL_FILE, before);
+        send(response, 200, result.ok ? hallSummary({ emptied: result.emptied }) : result);
       } else if (route === '/api/coil/judge') {
         send(response, 200, await judge(Number(url.searchParams.get('coil')), url.searchParams.get('decision'), url.searchParams.get('type')));
       } else if (route === '/api/human/enter') {

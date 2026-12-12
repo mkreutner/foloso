@@ -25,6 +25,7 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 - **Pilotage d'un traitement et anomalies.** Depuis le suivi, un traitement en cours peut être terminé, prolongé, ou mis en anomalie : cerclage détendu, télescopage, spires lâches, bords abîmés, emballage endommagé. La bobine est alors bloquée jusqu'à ce qu'un humain entre dans la zone et décide : conforme, à retraiter, à reconditionner, déclassée ou rebut. Une décision n'est pas définitive : un humain présent dans une zone peut juger n'importe laquelle de ses bobines, et revoir un sort déjà fixé.
 - **Zone des rebuts.** Neuf postes, pour des bobines de toute taille. Seule une bobine au rebut y est admise, et "Préparer" commence par les y porter.
 - **Garage du pont.** Un bouton range le pont à sa place de repos, crochet en haut, là où il ne survole aucune zone.
+- **Toute la halle dans un fichier.** Dimensions, pont, train, bobines, zones, postes et portes sont décrits dans un fichier `namelist`, `halle.nml`. Aucune de ces valeurs n'est dans le code : on change de halle sans recompiler, avec le bouton "Recharger la halle". Le Fortran contrôle le fichier et dit ce qui cloche.
 - **Réglages sans recompiler.** La durée dépend du traitement, de la taille de la bobine et du poste. Ces valeurs sont dans un fichier `namelist`, que le Fortran relit à chaque opération. Une page de paramétrage les modifie.
 - **Vérification par un humain.** Un bonhomme entre par la porte piétonne, marche jusqu'à la zone choisie et vérifie ses bobines. Tant qu'il y est, la zone est fermée : le pont la contourne, et rien ne s'y prend ni ne s'y pose.
 - **Mouvements à la main.** Un clic sur une bobine, un clic sur sa destination. Le programme refuse ce que les règles interdisent, et dit pourquoi.
@@ -39,7 +40,7 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 
 ## Ce qui vient
 
-- Toute la halle en fichier de configuration : zones, postes, vitesses.
+- Un éditeur de halle, puis des règles et du déroulement des opérations.
 - Le pont qui fait autre chose pendant qu'un traitement se termine.
 - L'arrivée des trains à des heures données.
 - Plusieurs humains, dans plusieurs zones à la fois.
@@ -86,7 +87,8 @@ Le Fortran calcule, le serveur garde l'état, la page dessine.
 
 | Fichier | Rôle |
 |---|---|
-| `src/const.f90` | Toutes les valeurs du modèle : halle, vitesses, zones, postes, portes, bobines |
+| `src/const.f90` | Les types (zone, poste, porte), les états d'une bobine et les tailles maximales des tableaux |
+| `src/site.f90` | La halle, lue et contrôlée depuis un fichier `namelist` |
 | `src/kinds.f90` | La précision des nombres réels |
 | `src/hall.f90` | La grille 3D de la halle et la carte des hauteurs |
 | `src/heap.f90` | Un tas binaire, pour la recherche de trajet |
@@ -98,11 +100,12 @@ Le Fortran calcule, le serveur garde l'état, la page dessine.
 | `src/main.f90` | La lecture de la ligne de commande |
 | `server.js` | Le serveur : état, historique, humain en halle, appel du programme Fortran |
 | `web/index.html` | La page, en un seul fichier et sans framework |
-| `web/parametres.html` | La page de paramétrage des traitements |
-| `config/defaut.nml` | Les réglages par défaut. Le simulateur travaille sur une copie, `data/config.nml` |
+| `web/parametres.html` | La page de paramétrage : les traitements, et le rechargement de la halle |
+| `config/halle.nml` | La halle par défaut. Le simulateur travaille sur une copie, `data/halle.nml` |
+| `config/traitements.nml` | Les traitements par défaut. Le simulateur travaille sur une copie, `data/traitements.nml` |
 | `justfile` | Les commandes du projet |
 
-Pour changer la halle, il suffit de modifier `src/const.f90` et de recompiler : le serveur et la page lisent la géométrie auprès du programme Fortran. Pour changer la durée des traitements, il n'y a rien à recompiler : la page de paramétrage suffit.
+Pour changer la halle, il suffit de modifier `data/halle.nml` dans un éditeur de texte, puis de cliquer "Recharger la halle" dans la page de paramétrage : rien à recompiler. Tant qu'on n'a pas rechargé, la halle en service ne change pas. Si le fichier est refusé, elle reste en place et la raison s'affiche. Si le nombre de places change, la halle repart vide. Le serveur et la page lisent la géométrie auprès du programme Fortran. Pour changer la durée des traitements, il n'y a rien à recompiler : la page de paramétrage suffit.
 
 ### Le programme Fortran
 
@@ -119,7 +122,7 @@ Il s'utilise aussi seul. Toutes ses réponses sont en JSON.
 | `pont path <état> x1 y1 x2 y2` | Un trajet à vide entre deux points |
 | `pont park <état>` | Le trajet du pont jusqu'à son garage |
 
-`<état>` est un fichier texte, décrit en tête de `src/stock.f90`. Le fichier de réglages est décrit en tête de `src/config.f90` ; son nom vient de la variable d'environnement `FOLOSO_CONFIG`, à défaut `data/config.nml`.
+`<état>` est un fichier texte, décrit en tête de `src/stock.f90`. Le fichier de la halle est décrit par ses commentaires, dans `config/halle.nml` ; son nom vient de la variable d'environnement `FOLOSO_HALL`, à défaut `data/halle.nml`. Le fichier des traitements est décrit en tête de `src/config.f90` ; son nom vient de `FOLOSO_CONFIG`, à défaut `data/traitements.nml`.
 
 ### La recherche de trajet
 

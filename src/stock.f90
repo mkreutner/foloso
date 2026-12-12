@@ -6,7 +6,7 @@
 !   saddle  un creux, au SOL+1 : la bobine repose sur les deux bobines voisines du dessous ;
 !   post    un poste de cerclage ou d'emballage, au sol.
 !
-! Les zones sont décrites dans const.f90. Les berceaux sont numérotés zone par zone,
+! Les zones sont décrites dans le fichier de la halle (voir site.f90). Les berceaux sont numérotés zone par zone,
 ! rangée par rangée, de gauche à droite.
 ! Les creux aussi : le creux numéro c d'une rangée est entre les berceaux c et c+1.
 !
@@ -28,6 +28,7 @@ module stock
   use kinds, only: dp
   use hall, only: hall_t
   use const
+  use site
   use config, only: treatment_time
   implicit none
   private
@@ -38,16 +39,15 @@ module stock
 
   type :: stock_t
     logical  :: train = .false.
-    integer  :: wagon(wagon_count) = 0
-    integer  :: cradle(cradle_count) = 0
-    integer  :: saddle(saddle_count) = 0
-    integer  :: post(post_count) = 0
+    ! La taille de ces listes dépend de la halle : elles sont allouées par "reset".
+    integer, allocatable :: wagon(:), cradle(:), saddle(:), post(:)
     integer  :: closed_count = 0              ! zones fermées : un humain y travaille
     real(dp) :: closed(4, max_closed) = 0.0_dp ! par zone fermée : x1, y1, x2, y2
     real(dp) :: clock = 0.0_dp                ! l'horloge de la simulation, en secondes
-    real(dp) :: post_ready(post_count) = 0.0_dp ! par poste : heure de fin du traitement, 0 s'il n'y en a pas
-    real(dp) :: crane(2) = crane_home
+    real(dp), allocatable :: post_ready(:)     ! par poste : heure de fin du traitement, 0 s'il n'y en a pas
+    real(dp) :: crane(2) = 0.0_dp
   contains
+    procedure :: reset
     procedure :: read_file
     procedure :: fill
     procedure :: coil_at
@@ -278,6 +278,21 @@ contains
 
   ! --- Le contenu -----------------------------------------------------------
 
+  ! Une halle vide, aux dimensions de la configuration lue : pas de train, pas de bobine,
+  ! le pont à sa position de départ.
+  subroutine reset(self)
+    class(stock_t), intent(inout) :: self
+
+    self%train = .false.
+    ! "allocate" donne aux listes la taille voulue par la halle ; "source" les remplit.
+    if (allocated(self%wagon)) deallocate (self%wagon, self%cradle, self%saddle, self%post, self%post_ready)
+    allocate (self%wagon(wagon_count), self%cradle(cradle_count), self%saddle(saddle_count), self%post(post_count), source=0)
+    allocate (self%post_ready(post_count), source=0.0_dp)
+    self%closed_count = 0
+    self%clock = 0.0_dp
+    self%crane = crane_home
+  end subroutine reset
+
   subroutine read_file(self, file, ok)
     class(stock_t), intent(inout) :: self
     character(*), intent(in) :: file
@@ -285,6 +300,7 @@ contains
     integer :: unit, status, present, extra
 
     ok = .false.
+    call self%reset()
     open (newunit=unit, file=file, status='old', action='read', iostat=status)
     if (status /= 0) return
     ! Une lecture à format libre passe d'elle-même à la ligne tant qu'il manque des valeurs.
