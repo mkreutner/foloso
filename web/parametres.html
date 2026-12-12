@@ -19,12 +19,13 @@
   th, td { text-align: left; padding: 4px 14px 4px 0; }
   th { color: #b0b0b0; font-weight: normal; }
   td.calcul { color: #b0b0b0; }
-  #message { font-weight: bold; color: #fff; }
+  #message, #messagehalle { font-weight: bold; color: #fff; }
 </style>
 </head>
 <body>
-<h1>FoLoSo - paramètres des traitements</h1>
+<h1>FoLoSo - paramètres</h1>
 <p><a href="/">Retour à la halle</a></p>
+<h2 style="font-size:17px;border-top:1px solid #555;padding-top:14px">Les traitements</h2>
 <p id="message">Chargement...</p>
 
 <h2>A. Durée de base, en secondes</h2>
@@ -47,9 +48,35 @@ La dernière colonne montre la durée obtenue pour une bobine moyenne.</p>
   <button id="recharger">Recharger</button>
   <button id="defaut">Valeurs par défaut</button>
 </div>
-<p>Durée d'un traitement = durée de base x coefficient du poste. Les réglages sont gardés dans <code>data/config.nml</code>,
+<p>Durée d'un traitement = durée de base x coefficient du poste. Les réglages sont gardés dans <code>data/traitements.nml</code>,
 un fichier que le programme Fortran relit à chaque opération : un changement vaut dès l'opération suivante.
 Un traitement déjà commencé garde son heure de fin. "Recharger" relit le fichier, par exemple après une modification à la main.</p>
+
+<h2 style="font-size:17px;border-top:1px solid #555;padding-top:14px;margin-top:26px">La halle</h2>
+<p id="messagehalle">Chargement...</p>
+<p>Toute la halle est décrite dans le fichier <code id="fichierhalle">data/halle.nml</code> : dimensions, pont, train, bobines,
+zones, postes, portes. Pour la changer, modifie ce fichier dans un éditeur de texte, puis clique "Recharger la halle".
+Tant que tu n'as pas rechargé, rien ne change. Le Fortran contrôle le fichier : s'il le refuse, la halle en service reste en place et la raison s'affiche ici.
+Si le nombre de places change, la halle repart vide.</p>
+<div class="barre">
+  <button class="action" id="rechargerhalle">Recharger la halle</button>
+  <button id="halledefaut">Halle par défaut</button>
+</div>
+<table>
+  <tbody id="comptes"></tbody>
+</table>
+<h2>Les zones de rangement</h2>
+<table>
+  <thead><tr><th>Nom</th><th>Taille prévue</th><th>Début en X</th><th>Première rangée en Y</th><th>Rangées x berceaux</th></tr></thead>
+  <tbody id="zones"></tbody>
+</table>
+<h2>Les autres zones</h2>
+<table>
+  <thead><tr><th>Nom</th><th>Rôle</th><th>De (x, y)</th><th>À (x, y)</th></tr></thead>
+  <tbody id="autres"></tbody>
+</table>
+<h2>Le fichier</h2>
+<pre id="textehalle" style="background:#111;border:1px solid #555;padding:10px;max-width:900px;overflow:auto;color:#cfcfcf"></pre>
 
 <script>
 'use strict';
@@ -117,9 +144,44 @@ el('defaut').addEventListener('click', () => {
   if (confirm('Revenir aux valeurs par défaut ?')) charger('/api/config/default', 'Valeurs par défaut remises.');
 });
 
+// --- La halle ---------------------------------------------------------------
+const TAILLES = ['', 'petite', 'moyenne', 'grosse'];
+const ROLES = { strapping: 'cerclage', packing: 'emballage', check: 'vérification', scrap: 'rebuts', truck: 'camion' };
+const m = (valeur) => String(valeur).replace('.', ',') + ' m';
+
+function montrerHalle(halle, dit) {
+  el('fichierhalle').textContent = halle.file;
+  el('comptes').innerHTML = [
+    ['Dimensions', `${m(halle.length)} x ${m(halle.width)}, ${m(halle.top)} sous crochet`],
+    ['Places de rangement', `${halle.cradles} berceaux au sol, ${halle.saddles} creux au-dessus`],
+    ['Postes', halle.posts], ['Wagons', halle.wagons], ['Portes', halle.doors],
+    ['Bobines en halle', halle.stored],
+    ['Fichier', (halle.isDefault ? 'identique à la halle par défaut' : 'différent de la halle par défaut')
+      + (halle.pending ? ' - modifié depuis le dernier rechargement : pas encore en service' : '')],
+  ].map(([nom, valeur]) => `<tr><th>${nom}</th><td>${valeur}</td></tr>`).join('');
+  el('zones').innerHTML = halle.zones.map((z) => `<tr><td>${z.name}</td><td>${TAILLES[z.size]}</td><td>${m(z.start)}</td><td>${m(z.y)}</td><td>${z.rows} x ${z.columns}</td></tr>`).join('');
+  el('autres').innerHTML = halle.areas.map((a) => `<tr><td>${a.name}</td><td>${ROLES[a.kind] || a.kind}</td><td>${m(a.x1)}, ${m(a.y1)}</td><td>${m(a.x2)}, ${m(a.y2)}</td></tr>`).join('');
+  el('textehalle').textContent = halle.text;
+  el('messagehalle').textContent = dit;
+}
+
+async function chargerHalle(route, dit) {
+  const halle = await lire(route);
+  if (!halle.ok) { el('messagehalle').textContent = 'Refusé par le Fortran : ' + halle.reason; return; }
+  montrerHalle(halle, halle.emptied ? dit + ' Le nombre de places a changé : la halle repart vide.' : dit);
+  // Le nombre de postes a pu changer : les coefficients sont relus.
+  postes = (await lire('/api/layout')).posts.map((poste) => poste[2]);
+  await charger('/api/config', 'Réglages en cours.');
+}
+el('rechargerhalle').addEventListener('click', () => chargerHalle('/api/hall/reload', 'Halle rechargée.'));
+el('halledefaut').addEventListener('click', () => {
+  if (confirm('Remplacer data/halle.nml par la halle par défaut ?')) chargerHalle('/api/hall/default', 'Halle par défaut remise.');
+});
+
 (async () => {
   try {
     postes = (await lire('/api/layout')).posts.map((poste) => poste[2]);
+    montrerHalle(await lire('/api/hall'), 'Halle en cours.');
     await charger('/api/config', 'Réglages en cours.');
   } catch {
     el('message').textContent = 'Le serveur ne répond pas.';

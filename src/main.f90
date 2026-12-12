@@ -10,11 +10,12 @@
 !   pont path <état> x1 y1 x2 y2         un trajet à vide entre deux points
 !   pont park <état>                     range le pont à son garage, crochet en haut
 !
-! <état> est le fichier texte décrit dans stock.f90. Les réglages sont décrits dans config.f90.
+! <état> est le fichier texte décrit dans stock.f90. La halle est décrite dans site.f90 et
+! config/halle.nml, les réglages des traitements dans config.f90.
 ! Toutes les réponses sont en JSON.
 program pont
   use kinds, only: dp
-  use const, only: hall_length, hall_width, hall_top, cell_step, empty_margin, speed => crane_speed
+  use site, only: load_site, hall_length, hall_width, hall_top, cell_step, empty_margin, speed => crane_speed
   use hall, only: hall_t
   use stock, only: stock_t
   use planner, only: plan_unload, plan_load, plan_prepare, plan_move, plan_single, plan_park, print_layout
@@ -32,6 +33,12 @@ program pont
   logical  :: ok
   character(:), allocatable :: trouble
 
+  ! Tout commence par la halle : elle est relue dans son fichier à chaque lancement.
+  call load_site(trouble)
+  if (len(trouble) > 0) then
+    call print_error(trouble)
+    stop
+  end if
   call h%init(hall_length, hall_width, hall_top, cell_step, empty_margin)
 
   mode = ''
@@ -41,7 +48,7 @@ program pont
     stop
   end if
 
-  ! Tout le reste a besoin des réglages. On les relit à chaque lancement.
+  ! Tout le reste a besoin des réglages des traitements. On les relit aussi à chaque lancement.
   call load_config(trouble)
   if (len(trouble) > 0) then
     call print_error(trouble)

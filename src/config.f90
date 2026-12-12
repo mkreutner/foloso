@@ -11,12 +11,14 @@
 !
 ! Le programme relit ce fichier à chaque lancement : un changement vaut dès
 ! l'opération suivante. Le nom du fichier vient de la variable d'environnement
-! FOLOSO_CONFIG ; à défaut, c'est data/config.nml.
+! FOLOSO_CONFIG ; à défaut, c'est data/traitements.nml. La halle doit avoir été lue avant :
+! c'est elle qui dit combien il y a de postes.
 !
 ! Durée d'un traitement = durée de base (traitement, taille) x coefficient du poste.
 module config
   use kinds, only: dp
-  use const, only: post_count, posts
+  use site, only: post_count, posts, clean
+  use const, only: max_posts
   implicit none
   private
   public :: load_config, print_config, treatment_time
@@ -26,7 +28,9 @@ module config
   real(dp), public, protected :: strapping(3) = 0.0_dp      ! cerclage
   real(dp), public, protected :: packing(3) = 0.0_dp        ! emballage
   ! Coefficient de chaque poste. 1 si le fichier n'en dit rien.
-  real(dp), public, protected :: post_factor(post_count) = 1.0_dp
+  ! Le tableau a la taille maximale ; seuls les "post_count" premiers servent, ceux de la halle lue.
+  ! Un fichier écrit pour une halle qui avait plus de postes reste ainsi lisible.
+  real(dp), public, protected :: post_factor(max_posts) = 1.0_dp
 
 contains
 
@@ -39,7 +43,7 @@ contains
 
     reason = ''
     call get_environment_variable('FOLOSO_CONFIG', file, length, status)
-    if (status /= 0 .or. length == 0) file = 'data/config.nml'
+    if (status /= 0 .or. length == 0) file = 'data/traitements.nml'
 
     ! Une durée laissée à zéro après la lecture est une durée oubliée dans le fichier.
     strapping = 0.0_dp
@@ -59,7 +63,7 @@ contains
       reason = 'Reglages : il faut trois durees de cerclage, toutes positives.'
     else if (any(packing <= 0.0_dp)) then
       reason = 'Reglages : il faut trois durees d''emballage, toutes positives.'
-    else if (any(post_factor <= 0.0_dp)) then
+    else if (any(post_factor(:post_count) <= 0.0_dp)) then
       reason = 'Reglages : le coefficient d''un poste doit etre positif.'
     end if
   end subroutine load_config
@@ -94,17 +98,5 @@ contains
     end do
     print '(a)', ']}'
   end subroutine print_config
-
-  ! Retire d'un texte ce qui casserait le JSON : guillemets, barres obliques inverses, caractères de contrôle.
-  pure function clean(text) result(safe)
-    character(*), intent(in) :: text
-    character(len(text)) :: safe
-    integer :: n
-
-    safe = text
-    do n = 1, len(text)
-      if (text(n:n) == '"' .or. text(n:n) == '\' .or. iachar(text(n:n)) < 32) safe(n:n) = ' '
-    end do
-  end function clean
 
 end module config

@@ -1,14 +1,14 @@
-! FoLoSo - réglages par défaut des traitements.
+! FoLoSo - les traitements par défaut.
 ! Ce fichier est une "namelist" : le Fortran le lit tout seul, par nom de variable.
-! Le simulateur travaille sur une copie, data/config.nml, que la page de paramétrage modifie.
+! Le simulateur travaille sur une copie, data/traitements.nml, que la page de paramétrage modifie.
 &treatments
   ! Durée de base d'un cerclage, en secondes : petite, moyenne, grosse.
   strapping = 90.0, 120.0, 150.0
   ! Durée de base d'un emballage, en secondes : petite, moyenne, grosse.
   packing = 240.0, 300.0, 360.0
-  ! Coefficient de chaque poste, dans l'ordre de const.f90 : 6 de cerclage, 6 d'emballage,
-  ! 4 de vérification, 9 de rebuts. Seuls le cerclage et l'emballage s'en servent.
+  ! Coefficient de chaque poste, dans l'ordre des postes de la halle (halle.nml).
+  ! Seuls les postes de cerclage et d'emballage s'en servent.
   ! 1 = durée de base ; 1.5 = moitié plus lent ; 0.8 = plus rapide.
-  ! Un coefficient absent vaut 1.
+  ! Un coefficient absent vaut 1. Un coefficient en trop, pour un poste que la halle n'a pas, est ignoré.
   post_factor = 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
 /

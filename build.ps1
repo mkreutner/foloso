@@ -15,7 +15,7 @@ Push-Location $here
 try {
     New-Item -ItemType Directory -Force build | Out-Null
     # L'ordre compte : un module se compile avant ceux qui l'utilisent.
-    $sources = "src\kinds.f90", "src\const.f90", "src\hall.f90", "src\heap.f90", "src\astar.f90", "src\json.f90", "src\config.f90", "src\stock.f90", "src\planner.f90", "src\main.f90"
+    $sources = "src\kinds.f90", "src\const.f90", "src\site.f90", "src\hall.f90", "src\heap.f90", "src\astar.f90", "src\json.f90", "src\config.f90", "src\stock.f90", "src\planner.f90", "src\main.f90"
     # -static : pont.exe n'a besoin d'aucune DLL de mingw pour tourner.
     & $gfortran -O2 -Wall -std=f2018 -static -J build -o pont.exe $sources
     if ($LASTEXITCODE -ne 0) { throw "La compilation a echoue." }

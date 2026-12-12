@@ -6,6 +6,7 @@ module planner
   use hall, only: hall_t
   use stock
   use const
+  use site
   use astar, only: find_path, time_between, turn_time
   use json, only: num
   implicit none
@@ -475,7 +476,7 @@ contains
   !   saddles : par creux, x, y, zone, rangée, colonne (entre les berceaux colonne et colonne + 1)
   !   areas   : les autres zones (cerclage, emballage, vérification, camions)
   !   posts   : par poste, x, y et sa sorte (strapping, packing ou check)
-  !   doors   : les portes
+  !   doors   : les portes, avec leur rôle (track, truck, people)
   subroutine print_layout(h, speed)
     type(hall_t), intent(in) :: h
     real(dp), intent(in) :: speed(3)
@@ -486,17 +487,18 @@ contains
     print '(a)', '"coilWidth":'//num(coil_width)//','
     print '(a)', '"coilDiameters":['//num(coil_diameters(1))//','//num(coil_diameters(2))//','//num(coil_diameters(3))//'],'
     print '(a)', '"wagonHeight":'//num(wagon_height)//',"wagonLength":'//num(wagon_length)//',"wagonWidth":'//num(wagon_width)//','
-    print '(a)', '"rowPitch":'//num(row_pitch)//',"parking":['//num(crane_parking(1))//','//num(crane_parking(2))//'],'
+    print '(a)', '"rowPitch":'//num(row_pitch)//',"parking":['//num(crane_parking(1))//','//num(crane_parking(2))//'],' &
+      //'"home":['//num(crane_home(1))//','//num(crane_home(2))//'],'
     print '(a)', '"zones":['
     do n = 1, zone_count
-      print '(a, 3(i0, a))', '{"name":"'//trim(zones(n)%name)//'","size":', zones(n)%size, ',"start":'//num(zones(n)%x) &
+      print '(a, 3(i0, a))', '{"name":"'//trim(clean(zones(n)%name))//'","size":', zones(n)%size, ',"start":'//num(zones(n)%x) &
         //',"end":'//num(zones(n)%x + zones(n)%columns*zone_pitch(n))//',"pitch":'//num(zone_pitch(n)) &
         //',"y":'//num(zones(n)%y)//',"rows":', zones(n)%rows, ',"columns":', zones(n)%columns, &
         '}'//merge(',', ' ', n < zone_count)
     end do
     print '(a)', '],"areas":['
     do n = 1, size(areas)
-      print '(a)', '{"kind":"'//trim(areas(n)%kind)//'","name":"'//trim(areas(n)%name)//'","x1":'//num(areas(n)%x1) &
+      print '(a)', '{"kind":"'//trim(areas(n)%kind)//'","name":"'//trim(clean(areas(n)%name))//'","x1":'//num(areas(n)%x1) &
         //',"y1":'//num(areas(n)%y1)//',"x2":'//num(areas(n)%x2)//',"y2":'//num(areas(n)%y2)//'}' &
         //merge(',', ' ', n < size(areas))
     end do
@@ -506,7 +508,8 @@ contains
     end do
     print '(a)', '],"doors":['
     do n = 1, size(doors)
-      print '(a)', '{"name":"'//trim(doors(n)%name)//'","x":'//num(doors(n)%x)//',"y":'//num(doors(n)%y) &
+      print '(a)', '{"kind":"'//trim(doors(n)%kind)//'","name":"'//trim(clean(doors(n)%name))//'","x":' &
+        //num(doors(n)%x)//',"y":'//num(doors(n)%y) &
         //',"width":'//num(doors(n)%width)//'}'//merge(',', ' ', n < size(doors))
     end do
     print '(a)', '],"cradles":['
