@@ -1,0 +1,110 @@
+! Les réglages qu'on peut changer sans recompiler : la durée des traitements.
+!
+! Ils sont dans un fichier "namelist", un format que le Fortran lit tout seul :
+! chaque valeur y est désignée par le nom de sa variable.
+!
+!   &treatments
+!     strapping = 90.0, 120.0, 150.0
+!     packing = 240.0, 300.0, 360.0
+!     post_factor = 1.0, 1.0, ...
+!   /
+!
+! Le programme relit ce fichier à chaque lancement : un changement vaut dès
+! l'opération suivante. Le nom du fichier vient de la variable d'environnement
+! FOLOSO_CONFIG ; à défaut, c'est data/config.nml.
+!
+! Durée d'un traitement = durée de base (traitement, taille) x coefficient du poste.
+module config
+  use kinds, only: dp
+  use const, only: post_count, posts
+  implicit none
+  private
+  public :: load_config, print_config, treatment_time
+
+  ! "protected" : le reste du programme peut lire ces valeurs, mais seul ce module les change.
+  ! Durée de base en secondes, par taille : petite, moyenne, grosse.
+  real(dp), public, protected :: strapping(3) = 0.0_dp      ! cerclage
+  real(dp), public, protected :: packing(3) = 0.0_dp        ! emballage
+  ! Coefficient de chaque poste. 1 si le fichier n'en dit rien.
+  real(dp), public, protected :: post_factor(post_count) = 1.0_dp
+
+contains
+
+  ! Lit le fichier de réglages. "reason" est vide si tout va bien, sinon il dit ce qui cloche.
+  subroutine load_config(reason)
+    character(:), allocatable, intent(out) :: reason
+    character(1024) :: file, message
+    integer :: unit, status, length
+    namelist /treatments/ strapping, packing, post_factor
+
+    reason = ''
+    call get_environment_variable('FOLOSO_CONFIG', file, length, status)
+    if (status /= 0 .or. length == 0) file = 'data/config.nml'
+
+    ! Une durée laissée à zéro après la lecture est une durée oubliée dans le fichier.
+    strapping = 0.0_dp
+    packing = 0.0_dp
+    post_factor = 1.0_dp
+
+    open (newunit=unit, file=trim(file), status='old', action='read', iostat=status)
+    if (status /= 0) then
+      reason = 'Fichier de reglages introuvable : '//clean(trim(file))
+      return
+    end if
+    read (unit, nml=treatments, iostat=status, iomsg=message)
+    close (unit)
+    if (status /= 0) then
+      reason = 'Fichier de reglages illisible : '//clean(trim(message))
+    else if (any(strapping <= 0.0_dp)) then
+      reason = 'Reglages : il faut trois durees de cerclage, toutes positives.'
+    else if (any(packing <= 0.0_dp)) then
+      reason = 'Reglages : il faut trois durees d''emballage, toutes positives.'
+    else if (any(post_factor <= 0.0_dp)) then
+      reason = 'Reglages : le coefficient d''un poste doit etre positif.'
+    end if
+  end subroutine load_config
+
+  ! Durée du traitement d'une bobine de taille "size" sur le poste "post", en secondes.
+  ! Un poste de vérification ne traite rien : 0.
+  pure function treatment_time(post, size) result(seconds)
+    integer, intent(in) :: post, size
+    real(dp) :: seconds
+
+    select case (posts(post)%kind)
+    case ('strapping')
+      seconds = strapping(size)*post_factor(post)
+    case ('packing')
+      seconds = packing(size)*post_factor(post)
+    case default
+      seconds = 0.0_dp
+    end select
+  end function treatment_time
+
+  ! Les réglages en JSON, pour le serveur et la page de paramétrage.
+  subroutine print_config()
+    use json, only: num
+    integer :: n
+
+    print '(a)', '{"ok":true,'
+    print '(a)', '"strapping":['//num(strapping(1))//','//num(strapping(2))//','//num(strapping(3))//'],'
+    print '(a)', '"packing":['//num(packing(1))//','//num(packing(2))//','//num(packing(3))//'],'
+    print '(a)', '"postFactor":['
+    do n = 1, post_count
+      print '(a)', num(post_factor(n))//merge(',', ' ', n < post_count)
+    end do
+    print '(a)', ']}'
+  end subroutine print_config
+
+  ! Retire d'un texte ce qui casserait le JSON : guillemets, barres obliques inverses, caractères de contrôle.
+  pure function clean(text) result(safe)
+    character(*), intent(in) :: text
+    character(len(text)) :: safe
+    integer :: n
+
+    safe = text
+    do n = 1, len(text)
+      if (text(n:n) == '"' .or. text(n:n) == '\' .or. iachar(text(n:n)) < 32) safe(n:n) = ' '
+    end do
+  end function clean
+
+end module config

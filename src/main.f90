@@ -4,17 +4,22 @@
 !   pont unload <état>                   décharge le train dans la halle
 !   pont load <état>                     charge le train depuis la halle
 !   pont prepare <état>                  cerclage puis emballage des plus anciennes bobines brutes
-!   pont move <état> <de> n <vers> m     une bobine choisie : de et vers valent wagon, cradle, saddle ou post
+!   pont move <état> <de> n <vers> m [d] une bobine choisie : de et vers valent wagon, cradle, saddle ou post ;
+!                                        d, facultatif, impose la durée du traitement en secondes
+!   pont config                          les réglages lus dans le fichier de configuration, en JSON
 !   pont path <état> x1 y1 x2 y2         un trajet à vide entre deux points
+!   pont park <état>                     range le pont à son garage, crochet en haut
 !
-! <état> est le fichier texte décrit dans stock.f90. Toutes les réponses sont en JSON.
+! <état> est le fichier texte décrit dans stock.f90. Les réglages sont décrits dans config.f90.
+! Toutes les réponses sont en JSON.
 program pont
   use kinds, only: dp
   use const, only: hall_length, hall_width, hall_top, cell_step, empty_margin, speed => crane_speed
   use hall, only: hall_t
   use stock, only: stock_t
-  use planner, only: plan_unload, plan_load, plan_prepare, plan_move, plan_single, print_layout
+  use planner, only: plan_unload, plan_load, plan_prepare, plan_move, plan_single, plan_park, print_layout
   use json, only: print_error
+  use config, only: load_config, print_config
   implicit none
 
   type(hall_t)  :: h
@@ -23,8 +28,9 @@ program pont
   character(512) :: file
   character(16)  :: from_kind, to_kind
   integer  :: from, to
-  real(dp) :: values(4)
+  real(dp) :: values(4), duration
   logical  :: ok
+  character(:), allocatable :: trouble
 
   call h%init(hall_length, hall_width, hall_top, cell_step, empty_margin)
 
@@ -35,8 +41,20 @@ program pont
     stop
   end if
 
+  ! Tout le reste a besoin des réglages. On les relit à chaque lancement.
+  call load_config(trouble)
+  if (len(trouble) > 0) then
+    call print_error(trouble)
+    stop
+  end if
+  if (trim(mode) == 'config') then
+    call print_config()
+    stop
+  end if
+
   if (command_argument_count() < 2) then
-    call print_error('Usage : pont layout | unload <etat> | load <etat> | move <etat> ... | path <etat> ...')
+    call print_error('Usage : pont layout | config | unload <etat> | prepare <etat> | load <etat> ' &
+      //'| move <etat> ... | path <etat> ...')
     stop
   end if
   call get_command_argument(2, file)
@@ -53,12 +71,14 @@ program pont
     call plan_load(h, st, speed)
   case ('prepare')
     call plan_prepare(h, st, speed)
+  case ('park')
+    call plan_park(h, st, speed)
   case ('move')
-    call read_move(from_kind, from, to_kind, to, ok)
+    call read_move(from_kind, from, to_kind, to, duration, ok)
     if (ok) then
-      call plan_move(h, st, speed, trim(from_kind), from, trim(to_kind), to)
+      call plan_move(h, st, speed, trim(from_kind), from, trim(to_kind), to, duration)
     else
-      call print_error('Il faut : move <etat> <wagon|cradle|saddle|post> n <wagon|cradle|saddle|post> m.')
+      call print_error('Il faut : move <etat> <wagon|cradle|saddle|post> n <wagon|cradle|saddle|post> m [duree].')
     end if
   case ('path')
     call read_numbers(values, ok)
@@ -73,9 +93,10 @@ program pont
 
 contains
 
-  subroutine read_move(from_kind, from, to_kind, to, ok)
+  subroutine read_move(from_kind, from, to_kind, to, duration, ok)
     character(*), intent(out) :: from_kind, to_kind
     integer, intent(out) :: from, to
+    real(dp), intent(out) :: duration
     logical, intent(out) :: ok
     character(64) :: text
     integer :: status
@@ -85,6 +106,7 @@ contains
     to = 0
     from_kind = ''
     to_kind = ''
+    duration = 0.0_dp
     if (command_argument_count() < 6) return
     call get_command_argument(3, from_kind)
     call get_command_argument(4, text)
@@ -94,6 +116,12 @@ contains
     call get_command_argument(6, text)
     read (text, *, iostat=status) to
     if (status /= 0) return
+    ! La durée imposée est facultative. 0 veut dire : durée calculée.
+    if (command_argument_count() >= 7) then
+      call get_command_argument(7, text)
+      read (text, *, iostat=status) duration
+      if (status /= 0 .or. duration < 0.0_dp) return
+    end if
     ok = is_kind(from_kind) .and. is_kind(to_kind)
   end subroutine read_move
 

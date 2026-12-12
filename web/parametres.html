@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>FoLoSo - paramètres</title>
+<style>
+  body { margin: 0; padding: 18px 20px; background: #1c1c1c; color: #e8e8e8; font: 14px Arial, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 22px 0 4px; }
+  p { margin: 4px 0 10px; color: #b0b0b0; max-width: 760px; }
+  a { color: #f0a000; }
+  .barre { display: flex; gap: 10px 22px; align-items: center; margin: 14px 0; flex-wrap: wrap; }
+  button, input { background: #333; color: #eee; border: 1px solid #666; padding: 6px 10px; font: inherit; }
+  button { cursor: pointer; }
+  button.action { background: #7a4a00; border-color: #f0a000; }
+  input { width: 6em; text-align: right; }
+  input.faux { border-color: #e04040; background: #4a2020; }
+  table { border-collapse: collapse; margin-top: 6px; }
+  th, td { text-align: left; padding: 4px 14px 4px 0; }
+  th { color: #b0b0b0; font-weight: normal; }
+  td.calcul { color: #b0b0b0; }
+  #message { font-weight: bold; color: #fff; }
+</style>
+</head>
+<body>
+<h1>FoLoSo - paramètres des traitements</h1>
+<p><a href="/">Retour à la halle</a></p>
+<p id="message">Chargement...</p>
+
+<h2>A. Durée de base, en secondes</h2>
+<p>Elle dépend du traitement et de la taille de la bobine.</p>
+<table>
+  <thead><tr><th>Traitement</th><th>Petite</th><th>Moyenne</th><th>Grosse</th></tr></thead>
+  <tbody id="durees"></tbody>
+</table>
+
+<h2>B. Coefficient de chaque poste</h2>
+<p>1 : le poste travaille à la durée de base. 1,5 : il est moitié plus lent. 0,8 : il est plus rapide.
+La dernière colonne montre la durée obtenue pour une bobine moyenne.</p>
+<table>
+  <thead><tr><th>Poste</th><th>Coefficient</th><th>Bobine moyenne</th></tr></thead>
+  <tbody id="postes"></tbody>
+</table>
+
+<div class="barre">
+  <button class="action" id="enregistrer">Enregistrer</button>
+  <button id="recharger">Recharger</button>
+  <button id="defaut">Valeurs par défaut</button>
+</div>
+<p>Durée d'un traitement = durée de base x coefficient du poste. Les réglages sont gardés dans <code>data/config.nml</code>,
+un fichier que le programme Fortran relit à chaque opération : un changement vaut dès l'opération suivante.
+Un traitement déjà commencé garde son heure de fin. "Recharger" relit le fichier, par exemple après une modification à la main.</p>
+
+<script>
+'use strict';
+const el = (id) => document.getElementById(id);
+const lire = async (route) => (await fetch(route)).json();
+const TRAITEMENTS = [['strapping', 'Cerclage'], ['packing', 'Emballage']];
+const NOMS = { strapping: 'Cerclage', packing: 'Emballage' };
+let postes = [];     // la sorte de chaque poste, dans l'ordre du Fortran : strapping, packing ou check
+
+// Un nombre saisi : la virgule française est acceptée.
+const nombre = (champ) => Number(String(champ.value).replace(',', '.'));
+const champ = (id, valeur) => `<input id="${id}" value="${valeur}" inputmode="decimal">`;
+
+// Remplit les deux tableaux d'après les réglages lus par le Fortran.
+function montrer(reglages) {
+  el('durees').innerHTML = TRAITEMENTS.map(([cle, nom]) =>
+    `<tr><td>${nom}</td>${reglages[cle].map((v, n) => `<td>${champ(`${cle}${n}`, v)}</td>`).join('')}</tr>`).join('');
+  // Seuls les postes qui traitent ont un coefficient utile : cerclage et emballage.
+  const rangs = {};
+  el('postes').innerHTML = postes.map((sorte, n) => {
+    if (!NOMS[sorte]) return '';
+    rangs[sorte] = (rangs[sorte] || 0) + 1;
+    return `<tr><td>${NOMS[sorte]}, poste ${rangs[sorte]}</td><td>${champ('poste' + n, reglages.postFactor[n])}</td><td class="calcul" id="calcul${n}"></td></tr>`;
+  }).join('');
+  for (const saisie of document.querySelectorAll('input')) saisie.addEventListener('input', calculer);
+  // Les coefficients des postes sans traitement sont gardés tels quels.
+  montrer.autres = reglages.postFactor;
+  calculer();
+}
+
+// Contrôle les cases et recalcule la colonne "bobine moyenne". Rend vrai si tout est bon.
+function calculer() {
+  let bon = true;
+  for (const saisie of document.querySelectorAll('input')) {
+    const juste = Number.isFinite(nombre(saisie)) && nombre(saisie) > 0 && saisie.value.trim() !== '';
+    saisie.classList.toggle('faux', !juste);
+    bon = bon && juste;
+  }
+  postes.forEach((sorte, n) => {
+    if (!NOMS[sorte]) return;
+    const duree = nombre(el(sorte + '1')) * nombre(el('poste' + n));
+    el('calcul' + n).textContent = Number.isFinite(duree) ? Math.round(duree) + ' s' : '-';
+  });
+  return bon;
+}
+
+async function charger(route, dit) {
+  const reglages = await lire(route);
+  if (!reglages.ok) { el('message').textContent = reglages.reason; return; }
+  montrer(reglages);
+  el('message').textContent = dit;
+}
+
+el('enregistrer').addEventListener('click', async () => {
+  if (!calculer()) { el('message').textContent = 'Corrige les cases en rouge : il faut des nombres positifs.'; return; }
+  const liste = (prefixe) => [0, 1, 2].map((n) => nombre(el(prefixe + n))).join(',');
+  const coefficients = postes.map((sorte, n) => (NOMS[sorte] ? nombre(el('poste' + n)) : montrer.autres[n])).join(',');
+  const reponse = await lire(`/api/config/save?strapping=${liste('strapping')}&packing=${liste('packing')}&factors=${coefficients}`);
+  if (!reponse.ok) { el('message').textContent = 'Refusé par le Fortran : ' + reponse.reason; return; }
+  montrer(reponse);
+  el('message').textContent = 'Enregistré. Les nouveaux réglages valent dès la prochaine opération.';
+});
+el('recharger').addEventListener('click', () => charger('/api/config', 'Réglages relus dans le fichier.'));
+el('defaut').addEventListener('click', () => {
+  if (confirm('Revenir aux valeurs par défaut ?')) charger('/api/config/default', 'Valeurs par défaut remises.');
+});
+
+(async () => {
+  try {
+    postes = (await lire('/api/layout')).posts.map((poste) => poste[2]);
+    await charger('/api/config', 'Réglages en cours.');
+  } catch {
+    el('message').textContent = 'Le serveur ne répond pas.';
+  }
+})();
+</script>
+</body>
+</html>

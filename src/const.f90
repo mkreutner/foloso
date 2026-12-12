@@ -18,6 +18,9 @@ module const
   ! Garde au-dessus d'un obstacle, à vide, en mètres.
   ! En charge, elle grandit de la hauteur de la bobine portée.
   real(dp), parameter :: empty_margin = 0.5_dp
+  ! Le garage du pont : là où il se range, crochet en haut, sans survoler aucune zone.
+  ! En bas à droite, entre la place de camion C03 et la voie, à l'opposé de la porte des piétons.
+  real(dp), parameter :: crane_parking(2) = [118.0_dp, 29.0_dp]
   ! Position du pont quand aucun état ne la donne, x et y en mètres.
   real(dp), parameter :: crane_home(2) = [4.0_dp, 4.0_dp]
 
@@ -65,7 +68,8 @@ module const
   ! Les camions et les portes sont seulement décrits et dessinés pour l'instant.
   ! Une zone rectangulaire : son rôle, son nom affiché, et deux coins opposés en mètres.
   type :: area_t
-    character(12) :: kind     ! strapping (cerclage), packing (emballage), check (vérification), truck (camion)
+    character(12) :: kind     ! strapping (cerclage), packing (emballage), check (vérification),
+                              ! scrap (rebuts), truck (camion)
     character(12) :: name
     real(dp) :: x1, y1, x2, y2
   end type area_t
@@ -74,6 +78,7 @@ module const
     area_t('strapping', 'Cerclage',     81.0_dp,  2.0_dp,  93.0_dp,  9.0_dp), &
     area_t('packing',   'Emballage',    81.0_dp, 11.0_dp,  93.0_dp, 19.0_dp), &
     area_t('check',     'Verification', 97.0_dp,  2.0_dp, 117.0_dp,  9.0_dp), &
+    area_t('scrap',     'Rebuts',       81.0_dp, 21.0_dp,  93.0_dp, 30.0_dp), &
     area_t('truck',     'C01',          97.0_dp, 11.0_dp, 117.0_dp, 14.5_dp), &
     area_t('truck',     'C02',          97.0_dp, 16.0_dp, 117.0_dp, 19.5_dp), &
     area_t('truck',     'C03',          97.0_dp, 21.0_dp, 117.0_dp, 24.5_dp)]
@@ -81,8 +86,11 @@ module const
   ! Les postes de traitement : une bobine s'y pose au sol, rien ne s'empile dessus.
   ! Poser une bobine sur un poste de cerclage la cercle ; sur un poste d'emballage, l'emballe.
   ! Un poste de vérification ne change rien à la bobine : c'est un humain qui vient la contrôler.
+  ! Un poste de la zone des rebuts ne reçoit que des bobines au rebut, de toute taille : elles y
+  ! attendent de quitter la halle. Les nouveaux postes s'ajoutent toujours à la fin de la liste,
+  ! pour qu'un état gardé reste lisible.
   type :: post_t
-    character(12) :: kind     ! strapping (cerclage), packing (emballage) ou check (vérification)
+    character(12) :: kind     ! strapping (cerclage), packing (emballage), check (vérification) ou scrap (rebuts)
     real(dp) :: x, y          ! centre du poste, en mètres
   end type post_t
 
@@ -92,11 +100,19 @@ module const
     post_t('packing',   83.5_dp, 12.5_dp), post_t('packing',   87.0_dp, 12.5_dp), post_t('packing',   90.5_dp, 12.5_dp), &
     post_t('packing',   83.5_dp, 15.5_dp), post_t('packing',   87.0_dp, 15.5_dp), post_t('packing',   90.5_dp, 15.5_dp), &
     post_t('check',    102.0_dp,  3.5_dp), post_t('check',    112.0_dp,  3.5_dp), &
-    post_t('check',    102.0_dp,  6.5_dp), post_t('check',    112.0_dp,  6.5_dp)]
+    post_t('check',    102.0_dp,  6.5_dp), post_t('check',    112.0_dp,  6.5_dp), &
+    post_t('scrap',     83.5_dp, 22.5_dp), post_t('scrap',     87.0_dp, 22.5_dp), post_t('scrap',     90.5_dp, 22.5_dp), &
+    post_t('scrap',     83.5_dp, 25.5_dp), post_t('scrap',     87.0_dp, 25.5_dp), post_t('scrap',     90.5_dp, 25.5_dp), &
+    post_t('scrap',     83.5_dp, 28.5_dp), post_t('scrap',     87.0_dp, 28.5_dp), post_t('scrap',     90.5_dp, 28.5_dp)]
   integer, parameter :: post_count = size(posts)
 
   ! L'état d'une bobine. L'ordre est imposé : brute, puis cerclée, puis emballée.
   integer, parameter :: status_raw = 0, status_strapped = 1, status_packed = 2
+
+  ! Le sort d'une bobine après une anomalie de traitement.
+  !   flag_blocked : en attente de la décision d'un humain. Le pont ne la prend pas.
+  !   flag_scrap   : au rebut. Elle n'est plus traitée et ne part pas sur le train.
+  integer, parameter :: flag_none = 0, flag_blocked = 1, flag_scrap = 2
 
   ! Une porte : son nom, son centre sur le mur (x vaut 0 ou la longueur de la halle) et sa largeur.
   type :: door_t

@@ -8,12 +8,17 @@ const { execFile, execFileSync } = require('child_process');
 const PORT = 4300;
 const EXE = path.join(__dirname, process.platform === 'win32' ? 'pont.exe' : 'pont');
 const PAGE = path.join(__dirname, 'web', 'index.html');
+const SETTINGS_PAGE = path.join(__dirname, 'web', 'parametres.html');
 const DATA = path.join(__dirname, 'data');
 const STATE_FILE = path.join(DATA, 'etat.json');
 const HISTORY_FILE = path.join(DATA, 'historique.json');
 const FORTRAN_FILE = path.join(DATA, 'etat.txt');
+// Les réglages : le fichier en cours, que le Fortran relit à chaque appel, et les valeurs par défaut du dépôt.
+const CONFIG_FILE = path.join(DATA, 'config.nml');
+const DEFAULT_CONFIG = path.join(__dirname, 'config', 'defaut.nml');
 
 fs.mkdirSync(DATA, { recursive: true });
+if (!fs.existsSync(CONFIG_FILE)) fs.copyFileSync(DEFAULT_CONFIG, CONFIG_FILE);
 
 // La géométrie de la halle vient du Fortran : les valeurs ne sont écrites qu'à un endroit, src/const.f90.
 let layout;
@@ -30,7 +35,8 @@ const KINDS = ['wagon', 'cradle', 'saddle', 'post'];
 
 // Les zones où un humain peut entrer : les zones de rangement, le cerclage, l'emballage, la vérification.
 // Chacune a un nom et un rectangle en mètres. La page les reçoit avec la géométrie.
-const AREA_NAMES = { strapping: 'Cerclage', packing: 'Emballage', check: 'Vérification' };
+const AREA_NAMES = { strapping: 'Cerclage', packing: 'Emballage', check: 'Vérification', scrap: 'Rebuts' };
+const POST_NAMES = { strapping: 'cerclage', packing: 'emballage', check: 'vérification', scrap: 'rebuts' };
 layout.closable = layout.zones.map((zone) => ({
   name: zone.name,
   x1: zone.start, y1: zone.y - layout.rowPitch / 2,
@@ -38,6 +44,23 @@ layout.closable = layout.zones.map((zone) => ({
 })).concat(layout.areas.filter((area) => AREA_NAMES[area.kind]).map((area) => ({
   name: AREA_NAMES[area.kind], x1: area.x1, y1: area.y1, x2: area.x2, y2: area.y2,
 })));
+// Les anomalies qu'on peut déclencher pendant un traitement, et les décisions qu'un humain peut prendre ensuite.
+// La page les reçoit avec la géométrie.
+layout.anomalyTypes = [
+  { key: 'strap', label: 'cerclage détendu' },
+  { key: 'telescope', label: 'télescopage' },
+  { key: 'laps', label: 'spires lâches' },
+  { key: 'edges', label: 'bords abîmés' },
+  { key: 'wrap', label: 'emballage endommagé' },
+];
+layout.decisions = [
+  { key: 'accept', label: 'conforme', effect: 'fausse alerte : le traitement repart du début' },
+  { key: 'rework', label: 'à retraiter', effect: 'le traitement repart du début' },
+  { key: 'recondition', label: 'à reconditionner', effect: 'la bobine redevient brute : tout est à refaire' },
+  { key: 'second', label: 'déclassée', effect: 'second choix : elle continue, marquée' },
+  { key: 'scrap', label: 'rebut', effect: 'plus de traitement, pas de départ en train' },
+];
+const labelOf = (list, key) => (list.find((item) => item.key === key) || {}).label;
 const inside = (zone, x, y) => x >= zone.x1 && x <= zone.x2 && y >= zone.y1 && y <= zone.y2;
 
 // Une place en halle est un berceau, un creux ou un poste. Chacune porte une bobine, ou 0.
@@ -53,6 +76,18 @@ const emptyState = () => ({
   status: {},           // état de chaque bobine : absent ou 0 brute, 1 cerclée, 2 emballée
   verified: {},         // les bobines qu'un humain a vérifiées
   human: null,          // l'humain en halle : null, ou { zone: rang de sa zone dans layout.closable }
+  clock: 0,             // l'horloge de la simulation, en secondes. Elle avance avec le travail du pont
+  // Par poste, le traitement lancé par la dernière pose : null, ou { coil, before, start, end }.
+  // "before" est l'état de la bobine avant le traitement ; elle le garde à l'affichage jusqu'à "end".
+  treatments: Array(POSTS).fill(null),
+  // Le journal des traitements, du plus ancien au plus récent : { coil, kind, post, start, end }.
+  // "en cours" ou "terminé" se lit en comparant "end" à l'horloge.
+  log: [],
+  // Le sort d'une bobine après une anomalie : absent, ou 'blocked' (en attente de décision),
+  // 'scrap' (rebut), 'second' (déclassée).
+  flags: {},
+  // Le dossier d'une bobine qui a eu une anomalie ou qu'un humain a jugée : { anomaly, decision, at }.
+  cases: {},
 });
 
 function readJson(file, fallback) {
@@ -70,16 +105,25 @@ if (!Array.isArray(state.cradles) || state.cradles.length !== CRADLES
   history = [];
 }
 // Un état d'avant les postes reste lisible : les postes sont vides et toutes les bobines sont brutes.
-if (!Array.isArray(state.posts) || state.posts.length !== POSTS) state.posts = Array(POSTS).fill(0);
+// Les nouveaux postes s'ajoutent à la fin de la liste : un état qui en a moins est complété, pas effacé.
+const padded = (list, filler) => (Array.isArray(list) && list.length <= POSTS ? list.concat(Array(POSTS - list.length).fill(filler)) : Array(POSTS).fill(filler));
+state.posts = padded(state.posts, 0);
 if (!state.status) state.status = {};
 if (!state.verified) state.verified = {};
+if (!Number.isFinite(state.clock)) state.clock = 0;
+state.treatments = padded(state.treatments, null);
+if (!Array.isArray(state.log)) state.log = [];
+if (!state.flags) state.flags = {};
+if (!state.cases) state.cases = {};
 if (state.human === undefined || (state.human && !layout.closable[state.human.zone])) state.human = null;
 const SIZE_NAMES = ['', 'petite', 'moyenne', 'grosse'];
 const sizeOf = (coil) => state.sizes[coil] || 2;
 const STATUS_NAMES = ['brute', 'cerclée', 'emballée'];
 const statusOf = (coil) => state.status[coil] || 0;
-// Pour le Fortran, une bobine s'écrit numéro x 100 + état x 10 + taille.
-const code = (coil) => (coil ? coil * 100 + statusOf(coil) * 10 + sizeOf(coil) : 0);
+// Pour le Fortran, une bobine s'écrit numéro x 1000 + sort x 100 + état x 10 + taille.
+// Le sort : 1 en attente de décision, 2 au rebut. "Déclassée" ne change rien pour le pont.
+const flagOf = (coil) => ({ blocked: 1, scrap: 2 }[state.flags[coil]] || 0);
+const code = (coil) => (coil ? coil * 1000 + flagOf(coil) * 100 + statusOf(coil) * 10 + sizeOf(coil) : 0);
 let busy = false;
 
 function save() {
@@ -102,12 +146,17 @@ function writeFortranState() {
   const closed = state.human ? [layout.closable[state.human.zone]] : [];
   lines.push(String(closed.length));
   for (const zone of closed) lines.push(`${zone.x1} ${zone.y1} ${zone.x2} ${zone.y2}`);
+  // L'horloge, puis l'heure de fin du traitement de chaque poste (0 = aucun).
+  lines.push(state.clock.toFixed(3));
+  lines.push(state.treatments.map((t) => (t ? t.end.toFixed(3) : '0')).join(' '));
   fs.writeFileSync(FORTRAN_FILE, lines.join('\n') + '\n');
 }
 
-function fortran(args) {
+// Appelle le programme Fortran. Il lit ses réglages dans le fichier désigné par FOLOSO_CONFIG.
+function fortran(args, configFile = CONFIG_FILE) {
   return new Promise((resolve) => {
-    execFile(EXE, args, { maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => {
+    const options = { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, FOLOSO_CONFIG: configFile } };
+    execFile(EXE, args, options, (error, stdout) => {
       if (error) { resolve({ ok: false, reason: 'Le programme Fortran ne repond pas : ' + error.message }); return; }
       try { resolve(JSON.parse(stdout)); } catch { resolve({ ok: false, reason: 'Reponse illisible du programme Fortran.' }); }
     });
@@ -124,7 +173,7 @@ function placeName(kind, index) {
     // Le rang du poste parmi ceux de sa sorte : "cerclage, poste 2".
     const sort = layout.posts[index - 1][2];
     const rank = layout.posts.slice(0, index).filter((post) => post[2] === sort).length;
-    return `${sort === 'packing' ? 'emballage' : 'cerclage'}, poste ${rank}`;
+    return `${POST_NAMES[sort]}, poste ${rank}`;
   }
   const [, , zone, row, column] = (kind === 'cradle' ? layout.cradles : layout.saddles)[index - 1];
   const where = `zone ${layout.zones[zone - 1].name}, rangée ${row}`;
@@ -134,13 +183,29 @@ function placeName(kind, index) {
 // Applique les mouvements calculés à l'état, et les inscrit à l'historique.
 function apply(moves, operation) {
   for (const move of moves) {
-    placesOf(move.fromKind)[move.from - 1] = 0;
-    placesOf(move.toKind)[move.to - 1] = move.coil;
-    state.status[move.coil] = move.status;
     const last = move.points[move.points.length - 1];
     state.crane = { x: last[0], y: last[1] };
+    if (!move.coil) {
+      // Un trajet à vide : le pont se range à son garage.
+      history.push({ date: new Date().toISOString(), clock: move.start + move.time, operation, coil: '', from: '', to: 'garage du pont', seconds: Math.round(move.time) });
+      continue;
+    }
+    placesOf(move.fromKind)[move.from - 1] = 0;
+    if (move.fromKind === 'post') state.treatments[move.from - 1] = null;
+    placesOf(move.toKind)[move.to - 1] = move.coil;
+    state.status[move.coil] = move.status;
+    // Une pose sur un poste qui traite : le traitement court de la pose jusqu'à "ready".
+    if (move.toKind === 'post') {
+      state.treatments[move.to - 1] = move.ready > 0
+        ? { coil: move.coil, before: move.before, start: move.start + move.time, end: move.ready } : null;
+      if (move.ready > 0) {
+        state.log.push({ coil: move.coil, kind: layout.posts[move.to - 1][2], post: move.to, start: move.start + move.time, end: move.ready });
+        state.log = state.log.slice(-60);
+      }
+    }
     history.push({
       date: new Date().toISOString(),
+      clock: move.start + move.time,      // l'heure de la simulation à la fin du mouvement
       operation,
       coil: move.coil,
       size: SIZE_NAMES[sizeOf(move.coil)],
@@ -152,7 +217,7 @@ function apply(moves, operation) {
   }
 }
 
-const LABELS = { unload: 'Déchargement', load: 'Chargement', prepare: 'Préparation', move: 'Manuel' };
+const LABELS = { unload: 'Déchargement', load: 'Chargement', prepare: 'Préparation', move: 'Manuel', park: 'Garage' };
 
 // Un humain entre dans une zone. Elle est fermée au pont tant qu'il y est.
 // Il vérifie toutes les bobines qui s'y trouvent.
@@ -161,7 +226,7 @@ function humanEnters(index) {
   if (!zone) return { ok: false, reason: 'Cette zone n\'existe pas.', state };
   if (state.human) return { ok: false, reason: 'Un humain est déjà dans la halle.', state };
   if (inside(zone, state.crane.x, state.crane.y)) {
-    return { ok: false, reason: 'Le pont est au-dessus de cette zone. Déplace-le d\'abord (deux clics hors des bobines).', state };
+    return { ok: false, reason: 'Le pont est au-dessus de cette zone. Range-le d\'abord avec le bouton "Ranger le pont".', state };
   }
   const before = JSON.parse(JSON.stringify(state));
   state.human = { zone: index };
@@ -172,7 +237,7 @@ function humanEnters(index) {
       if (coil && inside(zone, points[n][0], points[n][1])) { state.verified[coil] = true; checked += 1; }
     });
   }
-  history.push({ date: new Date().toISOString(), operation: 'Vérification', coil: '', from: 'zone ' + zone.name, to: `${checked} bobines vérifiées`, seconds: '' });
+  history.push({ date: new Date().toISOString(), clock: state.clock, operation: 'Vérification', coil: '', from: 'zone ' + zone.name, to: `${checked} bobines vérifiées`, seconds: '' });
   save();
   return { ok: true, before, state, checked };
 }
@@ -190,6 +255,7 @@ const NOTHING = {
   unload: 'Aucune place en halle pour ces bobines.',
   load: 'Aucune bobine emballée à charger. Utilise "Préparer" d\'abord.',
   prepare: 'Aucune bobine brute à préparer, ou aucun poste libre.',
+  park: 'Le pont est déjà à son garage.',
 };
 
 async function operation(name, extra = []) {
@@ -197,10 +263,182 @@ async function operation(name, extra = []) {
   writeFortranState();
   const result = await fortran([name, FORTRAN_FILE, ...extra]);
   if (!result.ok) return result;
-  if (result.moves.length === 0) return { ok: false, reason: NOTHING[name] || 'Rien à faire.', state };
+  const idle = result.moves.length === 0 || (name === 'park' && result.moves[0].time === 0);
+  if (idle) return { ok: false, reason: NOTHING[name] || 'Rien à faire.', state };
   apply(result.moves, LABELS[name]);
+  state.clock = result.clock;
   save();
   return { ok: true, before, moves: result.moves, state };
+}
+
+// --- Les traitements pilotés à la main ---------------------------------------
+// Depuis le suivi de la page : finir plus tôt, prolonger, déclencher une anomalie, puis décider.
+
+// La dernière ligne du journal pour ce poste et cette bobine.
+const logEntry = (post, coil) => [...state.log].reverse().find((line) => line.post === post && line.coil === coil);
+
+// Le traitement en cours sur un poste (numéroté à partir de 1), ou une raison de refus.
+function runningTreatment(post) {
+  const treatment = state.treatments[post - 1];
+  if (!Number.isInteger(post) || !treatment) return { reason: 'Aucun traitement sur ce poste.' };
+  if (state.clock >= treatment.end) return { reason: 'Ce traitement est déjà terminé.' };
+  return { treatment };
+}
+
+function note(operation, coil, from, to) {
+  history.push({ date: new Date().toISOString(), clock: state.clock, operation, coil, size: SIZE_NAMES[sizeOf(coil)], status: STATUS_NAMES[statusOf(coil)], from, to, seconds: '' });
+}
+
+// Termine tout de suite, ou prolonge de "seconds".
+function adjustTreatment(post, seconds) {
+  const { treatment, reason } = runningTreatment(post);
+  if (!treatment) return { ok: false, reason, state };
+  treatment.end = seconds === null ? state.clock : treatment.end + seconds;
+  const line = logEntry(post, treatment.coil);
+  if (line) { line.end = treatment.end; line.note = seconds === null ? 'terminé plus tôt' : 'prolongé'; }
+  note(seconds === null ? 'Fin anticipée' : 'Prolongation', treatment.coil, placeName('post', post), seconds === null ? 'traitement terminé' : `+ ${seconds} s`);
+  save();
+  return { ok: true, state };
+}
+
+// Une anomalie : le traitement s'arrête, la bobine garde son état d'avant et attend une décision.
+function raiseAnomaly(post, type) {
+  const { treatment, reason } = runningTreatment(post);
+  if (!treatment) return { ok: false, reason, state };
+  if (!labelOf(layout.anomalyTypes, type)) return { ok: false, reason: 'Anomalie inconnue.', state };
+  const coil = treatment.coil;
+  state.status[coil] = treatment.before;
+  state.flags[coil] = 'blocked';
+  state.treatments[post - 1] = null;
+  const line = logEntry(post, coil);
+  if (line) { line.anomaly = type; line.stopped = state.clock; }
+  state.cases[coil] = { anomaly: type, decision: null, at: state.clock };
+  note('Anomalie', coil, placeName('post', post), labelOf(layout.anomalyTypes, type));
+  save();
+  return { ok: true, state };
+}
+
+// La décision de l'humain sur une bobine en anomalie. Il doit être dans la zone du poste.
+async function decide(coil, decision) {
+  const post = state.posts.indexOf(coil) + 1;
+  if (!Number.isInteger(coil) || post === 0 || state.flags[coil] !== 'blocked') return { ok: false, reason: 'Cette bobine n\'attend pas de décision.', state };
+  if (!labelOf(layout.decisions, decision)) return { ok: false, reason: 'Décision inconnue.', state };
+  const [x, y, kind] = layout.posts[post - 1];
+  if (!state.human || !inside(layout.closable[state.human.zone], x, y)) {
+    return { ok: false, reason: 'Il faut d\'abord faire entrer un humain dans la zone de ce poste.', state };
+  }
+  const line = logEntry(post, coil);
+  if (line) { line.decision = decision; line.decided = state.clock; }
+  delete state.flags[coil];
+  if (decision === 'scrap') state.flags[coil] = 'scrap';
+  if (decision === 'second') state.flags[coil] = 'second';
+  if (decision === 'recondition') state.status[coil] = 0;
+  // Conforme, à retraiter, déclassée : le traitement repart du début sur le même poste,
+  // avec la durée des réglages.
+  if (['accept', 'rework', 'second'].includes(decision)) {
+    const config = await fortran(['config']);
+    if (!config.ok) return { ok: false, reason: config.reason, state };
+    const duration = config[kind][sizeOf(coil) - 1] * config.postFactor[post - 1];
+    const before = statusOf(coil);
+    state.status[coil] = kind === 'packing' ? 2 : Math.max(before, 1);
+    state.treatments[post - 1] = { coil, before, start: state.clock, end: state.clock + duration };
+    state.log.push({ coil, kind, post, start: state.clock, end: state.clock + duration, note: decision === 'rework' ? 'retraitée' : decision === 'second' ? 'second choix' : '' });
+  }
+  state.verified[coil] = true;
+  state.cases[coil] = { ...state.cases[coil], decision, at: state.clock };
+  note('Décision', coil, placeName('post', post), labelOf(layout.decisions, decision));
+  save();
+  return { ok: true, state };
+}
+
+// Où est une bobine dans la halle : sa sorte de place, son numéro et son centre. null si elle n'y est pas.
+function findCoil(coil) {
+  for (const [kind, points] of [['cradle', layout.cradles], ['saddle', layout.saddles], ['post', layout.posts]]) {
+    const n = placesOf(kind).indexOf(coil);
+    if (n >= 0) return { kind, index: n + 1, x: points[n][0], y: points[n][1] };
+  }
+  return null;
+}
+
+// Un humain juge une bobine de la zone où il se trouve : n'importe laquelle, déjà jugée ou non.
+// "type" est le défaut constaté ; il est demandé pour une bobine sans dossier, sauf si elle est conforme.
+async function judge(coil, decision, type) {
+  const place = Number.isInteger(coil) && coil > 0 ? findCoil(coil) : null;
+  if (!place) return { ok: false, reason: 'Cette bobine n\'est pas dans la halle.', state };
+  if (!labelOf(layout.decisions, decision)) return { ok: false, reason: 'Décision inconnue.', state };
+  if (!state.human || !inside(layout.closable[state.human.zone], place.x, place.y)) {
+    return { ok: false, reason: 'Il faut un humain dans la zone où se trouve cette bobine.', state };
+  }
+  // Une bobine arrêtée sur son poste par une anomalie : c'est la première décision, le traitement peut repartir.
+  if (state.flags[coil] === 'blocked') return decide(coil, decision);
+
+  const file = state.cases[coil];
+  if (!file && decision !== 'accept' && !labelOf(layout.anomalyTypes, type)) {
+    return { ok: false, reason: 'Il faut dire quel défaut a été constaté.', state };
+  }
+  const old = file && file.decision ? labelOf(layout.decisions, file.decision) : 'aucune';
+  // Un traitement encore en cours sur son poste : la bobine n'a pas encore son nouvel état.
+  const post = place.kind === 'post' ? place.index : 0;
+  const running = post && state.treatments[post - 1] && state.clock < state.treatments[post - 1].end ? state.treatments[post - 1] : null;
+  const stops = ['rework', 'recondition', 'scrap'].includes(decision);
+  if (running && stops) {
+    state.status[coil] = running.before;
+    state.treatments[post - 1] = null;
+    const line = logEntry(post, coil);
+    if (line) { line.end = state.clock; line.note = 'interrompu par l\'humain'; }
+  }
+  delete state.flags[coil];
+  if (decision === 'scrap') state.flags[coil] = 'scrap';
+  if (decision === 'second') state.flags[coil] = 'second';
+  if (decision === 'recondition') state.status[coil] = 0;
+  // À retraiter : la dernière étape est à refaire. Si on vient d'interrompre un traitement, c'est déjà le cas.
+  if (decision === 'rework' && !running) state.status[coil] = Math.max(0, statusOf(coil) - 1);
+  state.verified[coil] = true;
+  if (file || decision !== 'accept') state.cases[coil] = { anomaly: file ? file.anomaly : type, decision, at: state.clock };
+  note('Révision', coil, placeName(place.kind, place.index), `${old} -> ${labelOf(layout.decisions, decision)}`);
+  save();
+  return { ok: true, state };
+}
+
+// --- Les réglages -----------------------------------------------------------
+// Le Fortran est seul juge : il lit le fichier et dit s'il est bon. Le serveur ne fait qu'écrire.
+
+// Le texte d'un fichier de réglages (une "namelist" Fortran) à partir de trois listes de nombres.
+function configText(strapping, packing, factors) {
+  const list = (values) => values.map((value) => String(Number(value))).join(', ');
+  return [
+    '! FoLoSo - réglages des traitements. Écrit par la page de paramétrage.',
+    '! Les valeurs par défaut sont dans config/defaut.nml.',
+    '&treatments',
+    '  ! Durée de base d\'un cerclage, en secondes : petite, moyenne, grosse.',
+    `  strapping = ${list(strapping)}`,
+    '  ! Durée de base d\'un emballage, en secondes : petite, moyenne, grosse.',
+    `  packing = ${list(packing)}`,
+    '  ! Coefficient de chaque poste, dans l\'ordre de const.f90.',
+    `  post_factor = ${list(factors)}`,
+    '/',
+    '',
+  ].join('\n');
+}
+
+// Lit dans l'adresse une liste de "count" nombres séparés par des virgules. null si ce n'en est pas une.
+function numberList(text, count) {
+  const values = String(text || '').split(',').map(Number);
+  return values.length === count && values.every((value) => Number.isFinite(value)) ? values : null;
+}
+
+// Enregistre de nouveaux réglages. Ils sont d'abord écrits à côté et soumis au Fortran :
+// le fichier en cours n'est remplacé que s'il les accepte.
+async function saveConfig(url) {
+  const strapping = numberList(url.searchParams.get('strapping'), 3);
+  const packing = numberList(url.searchParams.get('packing'), 3);
+  const factors = numberList(url.searchParams.get('factors'), POSTS);
+  if (!strapping || !packing || !factors) return { ok: false, reason: 'Il faut des nombres dans toutes les cases.' };
+  const candidate = CONFIG_FILE + '.essai';
+  fs.writeFileSync(candidate, configText(strapping, packing, factors));
+  const verdict = await fortran(['config'], candidate);
+  if (verdict.ok) fs.renameSync(candidate, CONFIG_FILE); else fs.rmSync(candidate, { force: true });
+  return verdict;
 }
 
 function send(response, code, body) {
@@ -217,7 +455,27 @@ const server = http.createServer(async (request, response) => {
     fs.createReadStream(PAGE).pipe(response);
     return;
   }
+  if (route === '/parametres') {
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    fs.createReadStream(SETTINGS_PAGE).pipe(response);
+    return;
+  }
+  // Les réglages : lire (le Fortran relit le fichier), enregistrer, revenir aux valeurs par défaut.
+  if (route === '/api/config') { send(response, 200, await fortran(['config'])); return; }
+  if (route === '/api/config/save') { send(response, 200, await saveConfig(url)); return; }
+  if (route === '/api/config/default') {
+    fs.copyFileSync(DEFAULT_CONFIG, CONFIG_FILE);
+    send(response, 200, await fortran(['config']));
+    return;
+  }
   if (route === '/api/layout') { send(response, 200, layout); return; }
+  // L'horloge tourne dans la page, qui la rapporte ici. Elle ne recule jamais.
+  if (route === '/api/clock') {
+    const t = Number(url.searchParams.get('t'));
+    if (Number.isFinite(t) && t > state.clock && !busy) { state.clock = t; save(); }
+    send(response, 200, { ok: true, clock: state.clock });
+    return;
+  }
   if (route === '/api/state') { send(response, 200, { ok: true, state }); return; }
   if (route === '/api/history') { send(response, 200, { ok: true, total: history.length, lines: history.slice(-200).reverse() }); return; }
 
@@ -230,6 +488,7 @@ const server = http.createServer(async (request, response) => {
     if (result.ok && result.moves.length > 0) {
       const last = result.moves[0].points[result.moves[0].points.length - 1];
       state.crane = { x: last[0], y: last[1] };
+      state.clock = result.clock;
       save();
     }
     send(response, 200, result);
@@ -237,7 +496,9 @@ const server = http.createServer(async (request, response) => {
   }
 
   // Les routes qui changent l'état : une seule à la fois.
-  if (['/api/train', '/api/unload', '/api/load', '/api/prepare', '/api/move', '/api/reset', '/api/human/enter', '/api/human/leave'].includes(route)) {
+  const guarded = ['/api/train', '/api/unload', '/api/load', '/api/prepare', '/api/park', '/api/move', '/api/reset', '/api/human/enter', '/api/human/leave',
+    '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge'];
+  if (guarded.includes(route)) {
     if (busy) { send(response, 409, { ok: false, reason: 'Un calcul est deja en cours.' }); return; }
     busy = true;
     try {
@@ -265,10 +526,25 @@ const server = http.createServer(async (request, response) => {
         } else {
           send(response, 200, await operation('move', [fromKind, String(from), toKind, String(to)]));
         }
+      } else if (route === '/api/treatment/finish') {
+        send(response, 200, adjustTreatment(Number(url.searchParams.get('post')), null));
+      } else if (route === '/api/treatment/extend') {
+        send(response, 200, adjustTreatment(Number(url.searchParams.get('post')), 60));
+      } else if (route === '/api/treatment/anomaly') {
+        send(response, 200, raiseAnomaly(Number(url.searchParams.get('post')), url.searchParams.get('type')));
+      } else if (route === '/api/treatment/decide') {
+        send(response, 200, await decide(Number(url.searchParams.get('coil')), url.searchParams.get('decision')));
+      } else if (route === '/api/coil/judge') {
+        send(response, 200, await judge(Number(url.searchParams.get('coil')), url.searchParams.get('decision'), url.searchParams.get('type')));
       } else if (route === '/api/human/enter') {
         send(response, 200, humanEnters(Number(url.searchParams.get('zone'))));
       } else if (route === '/api/human/leave') {
         send(response, 200, humanLeaves());
+      } else if (route === '/api/park') {
+        // Le pont est-il déjà à son garage ? À une case près, car le crochet se tient au centre d'une case.
+        const [gx, gy] = layout.parking;
+        if (Math.hypot(state.crane.x - gx, state.crane.y - gy) < 0.6) send(response, 200, { ok: false, reason: NOTHING.park, state });
+        else send(response, 200, await operation('park'));
       } else if (route === '/api/prepare') {
         send(response, 200, await operation('prepare'));
       } else if (route === '/api/unload') {

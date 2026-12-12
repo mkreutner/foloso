@@ -10,7 +10,7 @@ module planner
   use json, only: num
   implicit none
   private
-  public :: plan_unload, plan_load, plan_prepare, plan_move, plan_single, print_layout
+  public :: plan_unload, plan_load, plan_prepare, plan_move, plan_single, plan_park, print_layout
 
   ! Les sortes de places en halle. Les deux premières forment le stock, dans l'ordre où on les essaie.
   character(6), parameter :: hall_kinds(3) = ['cradle', 'saddle', 'post  ']
@@ -112,6 +112,7 @@ contains
         if (len(st%take_refusal(trim(hall_kinds(k)), i)) > 0) cycle
         code = st%coil_at(trim(hall_kinds(k)), i)
         if (status_of(code) /= status .or. number_of(code) >= oldest) cycle
+        if (flag_of(code) == flag_scrap) cycle        ! une bobine au rebut ne se prépare pas et ne part pas
         oldest = number_of(code)
         kind = k
         index = i
@@ -134,6 +135,62 @@ contains
     end do
   end function free_post
 
+  ! La bobine du poste i n'a plus rien à y faire : elle est au rebut, ou elle a été
+  ! remise à l'état brut par un humain ("à reconditionner") et aucun traitement n'y court.
+  pure function stray(st, i) result(yes)
+    type(stock_t), intent(in) :: st
+    integer, intent(in) :: i
+    logical :: yes
+
+    yes = .false.
+    if (st%post(i) == 0 .or. posts(i)%kind == 'check' .or. posts(i)%kind == 'scrap') return
+    yes = flag_of(st%post(i)) == flag_scrap .or. &
+          (status_of(st%post(i)) == status_raw .and. st%post_ready(i) <= 0.0_dp)
+  end function stray
+
+  ! Une bobine au rebut qu'on peut prendre et qui n'est pas encore dans la zone des rebuts.
+  ! Les postes d'abord, pour les libérer, puis le stock. "index" vaut 0 s'il n'y en a pas.
+  subroutine scrap_to_move(st, kind, index)
+    type(stock_t), intent(in) :: st
+    integer, intent(out) :: kind, index
+    integer :: k, order(3)
+
+    order = [3, 1, 2]                            ! post, cradle, saddle
+    do k = 1, size(order)
+      kind = order(k)
+      do index = 1, count_of(trim(hall_kinds(kind)))
+        if (flag_of(st%coil_at(trim(hall_kinds(kind)), index)) /= flag_scrap) cycle
+        if (len(st%take_refusal(trim(hall_kinds(kind)), index)) > 0) cycle
+        if (kind == 3) then
+          if (posts(index)%kind == 'scrap') cycle
+        end if
+        return
+      end do
+    end do
+    kind = 0
+    index = 0
+  end subroutine scrap_to_move
+
+  ! Parmi les postes occupés d'une sorte, celui dont le traitement finit le plus tôt.
+  ! 0 s'il n'y en a pas, ou s'ils sont dans une zone fermée.
+  pure function earliest_post(st, kind) result(index)
+    type(stock_t), intent(in) :: st
+    character(*), intent(in)  :: kind
+    integer  :: index, i
+    real(dp) :: best
+
+    index = 0
+    best = huge(1.0_dp)
+    do i = 1, post_count
+      if (posts(i)%kind /= kind .or. len(st%take_refusal('post', i)) > 0) cycle
+      if (stray(st, i)) cycle
+      if (st%post_ready(i) < best) then
+        best = st%post_ready(i)
+        index = i
+      end if
+    end do
+  end function earliest_post
+
   ! Décharge chaque wagon plein vers la meilleure place de stock.
   subroutine plan_unload(h, st, speed)
     type(hall_t), intent(inout)  :: h
@@ -153,7 +210,7 @@ contains
       call move(h, st, speed, crane, 'wagon', w, trim(hall_kinds(kind)), best, moves, ok)
       if (.not. ok) exit
     end do
-    print '(a)', ']}'
+    print '(a)', '],"clock":'//num(st%clock)//'}'
   end subroutine plan_unload
 
   ! Charge chaque wagon vide avec la plus ancienne des bobines emballées qu'on peut prendre,
@@ -176,10 +233,13 @@ contains
       call move(h, st, speed, crane, trim(hall_kinds(kind)), best, 'wagon', w, moves, ok)
       if (.not. ok) exit
     end do
-    print '(a)', ']}'
+    print '(a)', '],"clock":'//num(st%clock)//'}'
   end subroutine plan_load
 
-  ! Prépare des bobines pour le départ, en trois temps :
+  ! Prépare des bobines pour le départ. D'abord, le pont fait le ménage : les bobines au rebut vont
+  ! dans la zone des rebuts, d'où qu'elles viennent, tant qu'il y reste un poste libre. Puis il
+  ! dégage les postes de traitement : une bobine au rebut qui n'a pas trouvé de place, ou une bobine
+  ! remise à l'état brut par un humain, retourne en stock. Ensuite, en trois temps :
   !   1. les plus anciennes bobines brutes du stock vont au cerclage, tant qu'il reste un poste libre ;
   !   2. les bobines cerclées des postes vont à l'emballage ;
   !   3. les bobines emballées des postes retournent en stock.
@@ -196,35 +256,51 @@ contains
     ok = .true.
     print '(a)', '{"ok":true,"moves":['
     do while (ok)
-      to = free_post(st, 'strapping')
-      call oldest_coil(st, status_raw, storage_kinds, kind, from)
+      to = free_post(st, 'scrap')
+      call scrap_to_move(st, kind, from)
       if (to == 0 .or. from == 0) exit
       call move(h, st, speed, crane, trim(hall_kinds(kind)), from, 'post', to, moves, ok)
     end do
     do i = 1, post_count
       if (.not. ok) exit
-      if (posts(i)%kind /= 'strapping' .or. len(st%take_refusal('post', i)) > 0) cycle
-      to = free_post(st, 'packing')
-      if (to == 0) exit
-      call move(h, st, speed, crane, 'post', i, 'post', to, moves, ok)
-    end do
-    do i = 1, post_count
-      if (.not. ok) exit
-      if (posts(i)%kind /= 'packing' .or. len(st%take_refusal('post', i)) > 0) cycle
+      if (.not. stray(st, i) .or. len(st%take_refusal('post', i)) > 0) cycle
       call best_storage(st, st%post(i), posts(i)%x, posts(i)%y, speed, kind, to)
-      if (to == 0) cycle                        ! le stock est plein : la bobine reste sur son poste
+      if (to == 0) cycle
       call move(h, st, speed, crane, 'post', i, trim(hall_kinds(kind)), to, moves, ok)
     end do
-    print '(a)', ']}'
+    do while (ok)
+      to = free_post(st, 'strapping')
+      call oldest_coil(st, status_raw, storage_kinds, kind, from)
+      if (to == 0 .or. from == 0) exit
+      call move(h, st, speed, crane, trim(hall_kinds(kind)), from, 'post', to, moves, ok)
+    end do
+    ! Du cerclage vers l'emballage, puis de l'emballage vers le stock : à chaque fois,
+    ! on prend d'abord la bobine dont le traitement finit le plus tôt, pour attendre le moins possible.
+    do while (ok)
+      i = earliest_post(st, 'strapping')
+      to = free_post(st, 'packing')
+      if (i == 0 .or. to == 0) exit
+      call move(h, st, speed, crane, 'post', i, 'post', to, moves, ok)
+    end do
+    do while (ok)
+      i = earliest_post(st, 'packing')
+      if (i == 0) exit
+      call best_storage(st, st%post(i), posts(i)%x, posts(i)%y, speed, kind, to)
+      if (to == 0) exit                         ! le stock est plein : les bobines restent sur leur poste
+      call move(h, st, speed, crane, 'post', i, trim(hall_kinds(kind)), to, moves, ok)
+    end do
+    print '(a)', '],"clock":'//num(st%clock)//'}'
   end subroutine plan_prepare
 
   ! Un mouvement choisi à la main : telle bobine, de telle place vers telle place.
-  subroutine plan_move(h, st, speed, from_kind, from, to_kind, to)
+  ! "duration" est une durée de traitement imposée pour cette bobine ; 0 pour la durée calculée.
+  subroutine plan_move(h, st, speed, from_kind, from, to_kind, to, duration)
     type(hall_t), intent(inout)  :: h
     type(stock_t), intent(inout) :: st
     real(dp), intent(in)     :: speed(3)
     character(*), intent(in) :: from_kind, to_kind
     integer, intent(in)      :: from, to
+    real(dp), intent(in)     :: duration
     type(stock_t) :: after
     character(:), allocatable :: reason
     integer :: crane(3), moves, coil
@@ -246,15 +322,26 @@ contains
     crane = hook_on(h, st%crane(1), st%crane(2))
     moves = 0
     print '(a)', '{"ok":true,"moves":['
-    call move(h, st, speed, crane, from_kind, from, to_kind, to, moves, ok)
-    print '(a)', ']}'
+    call move(h, st, speed, crane, from_kind, from, to_kind, to, moves, ok, duration)
+    print '(a)', '],"clock":'//num(st%clock)//'}'
   end subroutine plan_move
 
+  ! Range le pont : un trajet à vide de sa position jusqu'au garage, crochet tout en haut.
+  subroutine plan_park(h, st, speed)
+    type(hall_t), intent(inout) :: h
+    type(stock_t), intent(in)   :: st
+    real(dp), intent(in) :: speed(3)
+
+    call plan_single(h, st, speed, st%crane, crane_parking, top=.true.)
+  end subroutine plan_park
+
   ! Un seul trajet à vide entre deux points au sol : le clic dans la page.
-  subroutine plan_single(h, st, speed, from, to)
+  ! Avec top=.true., le crochet finit tout en haut au lieu de descendre.
+  subroutine plan_single(h, st, speed, from, to, top)
     type(hall_t), intent(inout) :: h
     type(stock_t), intent(in)   :: st
     real(dp), intent(in) :: speed(3), from(2), to(2)
+    logical, intent(in), optional :: top
     integer, allocatable :: path(:, :)
     integer  :: start(3), goal(3), explored
     real(dp) :: travel_time
@@ -264,19 +351,27 @@ contains
     h%margin = empty_margin
     start = hook_on(h, from(1), from(2))
     goal = hook_on(h, to(1), to(2))
+    if (present(top)) then
+      if (top) goal(3) = h%nz
+    end if
     call find_path(h, start, goal, speed, turns_empty(), path, travel_time, explored, found)
     if (.not. found) then
       print '(a)', '{"ok":false,"reason":"Aucun trajet entre ces deux points."}'
       return
     end if
     print '(a)', '{"ok":true,"moves":[{"coil":0,"fromKind":"","from":0,"toKind":"","to":0,'
-    print '(a)', '"pickTime":0,"time":'//num(travel_time)//',"points":['
+    print '(a)', '"start":'//num(st%clock)//',"wait":0,"pickTime":0,"time":'//num(travel_time)//',"points":['
     call print_points(h, path, speed, turns_empty(), 0.0_dp, .true.)
-    print '(a)', ']}]}'
+    print '(a)', ']}],"clock":'//num(st%clock + travel_time)//'}'
   end subroutine plan_single
 
-  ! Un mouvement complet. Met à jour le stock, la carte des hauteurs et la position du pont.
-  subroutine move(h, st, speed, crane, from_kind, from, to_kind, to, moves, ok)
+  ! Un mouvement complet. Met à jour le stock, la carte des hauteurs, la position du pont et l'horloge.
+  !
+  ! L'horloge avance de trois durées : le trajet à vide, l'attente, le trajet en charge.
+  ! L'attente n'existe qu'à la prise sur un poste : si le traitement n'est pas fini quand le
+  ! pont arrive, il reste au-dessus du poste jusqu'à la fin.
+  ! "duration", facultatif, impose la durée du traitement si la bobine est posée sur un poste.
+  subroutine move(h, st, speed, crane, from_kind, from, to_kind, to, moves, ok, duration)
     type(hall_t), intent(inout)  :: h
     type(stock_t), intent(inout) :: st
     real(dp), intent(in)    :: speed(3)
@@ -284,13 +379,15 @@ contains
     character(*), intent(in) :: from_kind, to_kind
     integer, intent(in)     :: from, to
     logical, intent(out)    :: ok
+    real(dp), intent(in), optional :: duration
     integer, allocatable :: empty(:, :), loaded(:, :)
-    integer  :: pick(3), drop(3), coil, explored
-    real(dp) :: empty_time, loaded_time, x1, y1, x2, y2
+    integer  :: pick(3), drop(3), coil, explored, before
+    real(dp) :: empty_time, loaded_time, x1, y1, x2, y2, start, wait, ready
 
     call place_xy(from_kind, from, x1, y1)
     call place_xy(to_kind, to, x2, y2)
     coil = st%coil_at(from_kind, from)
+    start = st%clock
 
     ! À vide jusqu'au sommet de la bobine à prendre.
     h%margin = empty_margin
@@ -299,9 +396,14 @@ contains
     call find_path(h, crane, pick, speed, turns_empty(), empty, empty_time, explored, ok)
     if (.not. ok) return
 
+    ! Sur un poste, on attend la fin du traitement.
+    wait = 0.0_dp
+    if (from_kind == 'post') wait = max(0.0_dp, st%post_ready(from) - (start + empty_time))
+
     ! La bobine quitte sa place.
     call st%take(from_kind, from, coil)
     call st%fill(h)
+    before = status_of(coil)
 
     ! En charge jusqu'à la place de dépose. Le crochet tient le sommet de la bobine :
     ! il s'arrête à l'altitude qu'aura ce sommet une fois la bobine posée.
@@ -313,18 +415,26 @@ contains
     h%margin = empty_margin
     if (.not. ok) return
 
-    call st%put(to_kind, to, coil)
+    ! La bobine est posée à l'heure d'arrivée : c'est là que commence un éventuel traitement.
+    st%clock = start + empty_time + wait + loaded_time
+    call st%put(to_kind, to, coil, duration)
     call st%fill(h)
     crane = drop
+    ready = 0.0_dp
+    if (to_kind == 'post') ready = st%post_ready(to)
 
     if (moves > 0) print '(a)', ','
     moves = moves + 1
-    ! "status" est l'état de la bobine une fois posée : 0 brute, 1 cerclée, 2 emballée.
-    print '(a, 4(i0, a))', '{"coil":', number_of(coil), ',"fromKind":"'//from_kind//'","from":', from, &
-      ',"toKind":"'//to_kind//'","to":', to, ',"status":', status_of(st%coil_at(to_kind, to)), ','
-    print '(a)', '"pickTime":'//num(empty_time)//',"time":'//num(empty_time + loaded_time)//',"points":['
+    ! "before" et "status" : l'état de la bobine avant et après ce mouvement (0 brute, 1 cerclée, 2 emballée).
+    ! "start"  : l'heure de départ du pont. "wait" : l'attente au-dessus du poste de prise.
+    ! "ready"  : l'heure de fin du traitement lancé par la pose, 0 s'il n'y en a pas.
+    ! "pickTime" et "time" sont comptés depuis "start".
+    print '(a, 5(i0, a))', '{"coil":', number_of(coil), ',"fromKind":"'//from_kind//'","from":', from, &
+      ',"toKind":"'//to_kind//'","to":', to, ',"before":', before, ',"status":', status_of(st%coil_at(to_kind, to)), ','
+    print '(a)', '"start":'//num(start)//',"wait":'//num(wait)//',"ready":'//num(ready)//','
+    print '(a)', '"pickTime":'//num(empty_time + wait)//',"time":'//num(empty_time + wait + loaded_time)//',"points":['
     call print_points(h, empty, speed, turns_empty(), 0.0_dp, .false.)
-    call print_points(h, loaded, speed, turns_loaded(coil), empty_time, .true.)
+    call print_points(h, loaded, speed, turns_loaded(coil), empty_time + wait, .true.)
     print '(a)', ']}'
   end subroutine move
 
@@ -376,7 +486,7 @@ contains
     print '(a)', '"coilWidth":'//num(coil_width)//','
     print '(a)', '"coilDiameters":['//num(coil_diameters(1))//','//num(coil_diameters(2))//','//num(coil_diameters(3))//'],'
     print '(a)', '"wagonHeight":'//num(wagon_height)//',"wagonLength":'//num(wagon_length)//',"wagonWidth":'//num(wagon_width)//','
-    print '(a)', '"rowPitch":'//num(row_pitch)//','
+    print '(a)', '"rowPitch":'//num(row_pitch)//',"parking":['//num(crane_parking(1))//','//num(crane_parking(2))//'],'
     print '(a)', '"zones":['
     do n = 1, zone_count
       print '(a, 3(i0, a))', '{"name":"'//trim(zones(n)%name)//'","size":', zones(n)%size, ',"start":'//num(zones(n)%x) &

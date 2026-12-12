@@ -18,15 +18,20 @@
 !   ensuite  : la bobine de chaque creux
 !   ensuite  : la bobine de chaque poste
 !   ensuite  : le nombre de zones fermées, puis pour chacune x1 y1 x2 y2 en mètres
-! Une bobine s'écrit numéro x 100 + état x 10 + taille : 1213 est la bobine 12, cerclée, de taille 3.
+!   ensuite  : l'horloge de la simulation, en secondes
+!   ensuite  : pour chaque poste, l'heure de fin du traitement en cours (0 = aucun)
+! Une bobine s'écrit numéro x 1000 + sort x 100 + état x 10 + taille :
+! 12013 est la bobine 12, sans anomalie, cerclée, de taille 3.
+! Sorts : 0 rien à signaler, 1 en attente de décision après une anomalie, 2 au rebut.
 ! États : 0 brute, 1 cerclée, 2 emballée. Tailles : 1 petite, 2 moyenne, 3 grosse.
 module stock
   use kinds, only: dp
   use hall, only: hall_t
   use const
+  use config, only: treatment_time
   implicit none
   private
-  public :: stock_t, size_of, number_of, diameter_of, status_of
+  public :: stock_t, size_of, number_of, diameter_of, status_of, flag_of
   public :: cradle_zone, cradle_row, cradle_column, cradle_x, cradle_y
   public :: saddle_zone, saddle_row, saddle_column, saddle_x, saddle_y, saddle_left
   public :: wagon_x, wagon_y, zone_pitch, is_place, place_xy, rest_top
@@ -39,6 +44,8 @@ module stock
     integer  :: post(post_count) = 0
     integer  :: closed_count = 0              ! zones fermées : un humain y travaille
     real(dp) :: closed(4, max_closed) = 0.0_dp ! par zone fermée : x1, y1, x2, y2
+    real(dp) :: clock = 0.0_dp                ! l'horloge de la simulation, en secondes
+    real(dp) :: post_ready(post_count) = 0.0_dp ! par poste : heure de fin du traitement, 0 s'il n'y en a pas
     real(dp) :: crane(2) = crane_home
   contains
     procedure :: read_file
@@ -65,8 +72,15 @@ contains
   pure function number_of(code) result(n)
     integer, intent(in) :: code
     integer :: n
-    n = code/100
+    n = code/1000
   end function number_of
+
+  ! Le sort de la bobine après une anomalie : flag_none, flag_blocked ou flag_scrap.
+  pure function flag_of(code) result(f)
+    integer, intent(in) :: code
+    integer :: f
+    f = mod(code/100, 10)
+  end function flag_of
 
   pure function status_of(code) result(s)
     integer, intent(in) :: code
@@ -78,7 +92,7 @@ contains
   pure function with_status(code, status) result(new)
     integer, intent(in) :: code, status
     integer :: new
-    new = number_of(code)*100 + status*10 + size_of(code)
+    new = code + 10*(status - mod(code/10, 10))
   end function with_status
 
   pure function diameter_of(code) result(d)
@@ -287,6 +301,15 @@ contains
       self%closed_count = min(max(self%closed_count, 0), max_closed)
       if (self%closed_count > 0) read (unit, *, iostat=status) self%closed(:, 1:self%closed_count)
     end if
+    ! L'horloge et les traitements en cours viennent ensuite. Un fichier qui s'arrête avant part de zéro.
+    if (status == 0) then
+      read (unit, *, iostat=extra) self%clock
+      if (extra == 0) read (unit, *, iostat=extra) self%post_ready
+      if (extra /= 0) then
+        self%clock = 0.0_dp
+        self%post_ready = 0.0_dp
+      end if
+    end if
     close (unit)
     if (status /= 0) return
     self%train = present /= 0
@@ -357,6 +380,10 @@ contains
       reason = 'Zone fermee : un humain y travaille.'
       return
     end if
+    if (flag_of(self%coil_at(kind, index)) == flag_blocked) then
+      reason = 'Bobine en anomalie : un humain doit decider de son sort.'
+      return
+    end if
     if (kind /= 'cradle') return
     ! Une bobine du SOL ne se prend pas si elle en porte une : creux de gauche ou creux de droite.
     call locate(index, 0, z, r, c)
@@ -391,12 +418,18 @@ contains
         reason = 'Aucun train sur la voie.'
       else if (self%wagon(index) /= 0) then
         reason = 'Ce wagon est deja charge.'
+      else if (flag_of(code) == flag_scrap) then
+        reason = 'Une bobine au rebut ne part pas sur le train.'
       else if (status_of(code) /= status_packed) then
         reason = 'Seule une bobine emballee peut partir sur le train.'
       end if
     case ('post')
       if (self%post(index) /= 0) then
         reason = 'Ce poste est deja occupe.'
+      else if (posts(index)%kind == 'scrap' .and. flag_of(code) /= flag_scrap) then
+        reason = 'La zone des rebuts ne recoit que des bobines au rebut.'
+      else if (flag_of(code) == flag_scrap .and. (posts(index)%kind == 'strapping' .or. posts(index)%kind == 'packing')) then
+        reason = 'Une bobine au rebut n''est plus traitee.'
       else if (posts(index)%kind == 'packing' .and. status_of(code) < status_strapped) then
         reason = 'Il faut cercler la bobine avant de l''emballer.'
       end if
@@ -438,15 +471,21 @@ contains
       self%saddle(index) = 0
     case ('post')
       self%post(index) = 0
+      self%post_ready(index) = 0.0_dp
     end select
   end subroutine take
 
-  ! Pose une bobine à une place. Sur un poste, la bobine est traitée : son état avance.
+  ! Pose une bobine à une place, à l'heure de l'horloge.
+  ! Sur un poste, le traitement commence : la bobine reçoit son nouvel état, mais le pont ne
+  ! pourra la reprendre qu'à "post_ready", quand le traitement sera fini.
   ! Un état ne recule jamais : recercler une bobine emballée la laisse emballée.
-  subroutine put(self, kind, index, code)
+  ! "duration" est facultatif : c'est une durée imposée, en secondes, à la place de la durée calculée.
+  subroutine put(self, kind, index, code, duration)
     class(stock_t), intent(inout) :: self
     character(*), intent(in)      :: kind
     integer, intent(in)           :: index, code
+    real(dp), intent(in), optional :: duration
+    real(dp) :: seconds
 
     select case (kind)
     case ('wagon')
@@ -462,8 +501,15 @@ contains
       case ('strapping')
         self%post(index) = with_status(code, max(status_of(code), status_strapped))
       case default
-        self%post(index) = code                 ! poste de vérification : la bobine ne change pas
+        self%post(index) = code                 ! vérification ou rebuts : la bobine ne change pas
       end select
+      seconds = treatment_time(index, size_of(code))
+      ! "present" dit si l'argument facultatif a été donné. Une durée imposée ne vaut que
+      ! sur un poste qui traite, et si elle est positive.
+      if (present(duration)) then
+        if (duration > 0.0_dp .and. seconds > 0.0_dp) seconds = duration
+      end if
+      self%post_ready(index) = merge(self%clock + seconds, 0.0_dp, seconds > 0.0_dp)
     end select
   end subroutine put
 
