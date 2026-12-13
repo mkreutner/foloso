@@ -72,6 +72,8 @@ const DECISIONS = [
   { key: 'second', label: 'déclassée', effect: 'second choix : elle continue, marquée' },
   { key: 'scrap', label: 'rebut', effect: 'plus de traitement, pas de départ en train' },
 ];
+// Le suivi des traitements garde ses dernières lignes. La page en montre au plus 100, ou toutes.
+const LOG_KEPT = 200;
 const labelOf = (list, key) => (list.find((item) => item.key === key) || {}).label;
 
 try {
@@ -238,7 +240,7 @@ function apply(moves, operation) {
         ? { coil: move.coil, before: move.before, start: move.start + move.time, end: move.ready } : null;
       if (move.ready > 0) {
         state.log.push({ coil: move.coil, kind: layout.posts[move.to - 1][2], post: move.to, start: move.start + move.time, end: move.ready });
-        state.log = state.log.slice(-60);
+        state.log = state.log.slice(-LOG_KEPT);
       }
     }
     history.push({
@@ -546,7 +548,13 @@ const server = http.createServer(async (request, response) => {
     return;
   }
   if (route === '/api/state') { send(response, 200, { ok: true, state }); return; }
-  if (route === '/api/history') { send(response, 200, { ok: true, total: history.length, lines: history.slice(-200).reverse() }); return; }
+  if (route === '/api/history') {
+    // "max" : le nombre de lignes voulues, les plus récentes d'abord. 0 : toutes. Sans "max" : 200.
+    const asked = url.searchParams.get('max');
+    const max = asked === null ? 200 : Math.max(0, Math.floor(Number(asked)) || 0);
+    send(response, 200, { ok: true, total: history.length, lines: (max === 0 ? history.slice() : history.slice(-max)).reverse() });
+    return;
+  }
 
   if (route === '/api/path') {
     const values = ['x1', 'y1', 'x2', 'y2'].map((name) => Number(url.searchParams.get(name)));

@@ -4,22 +4,43 @@
 <meta charset="utf-8">
 <title>FoLoSo</title>
 <style>
-  body { margin: 0; padding: 18px 20px; background: #1c1c1c; color: #e8e8e8; font: 14px Arial, sans-serif; }
-  h1 { font-size: 18px; margin: 0 0 4px; }
+  body { margin: 0; padding: 0 20px 18px; background: #1c1c1c; color: #e8e8e8; font: 14px Arial, sans-serif; }
+  /* La barre du haut : le nom du simulateur et le menu. */
+  .menu { display: flex; gap: 6px 22px; align-items: center; flex-wrap: wrap; margin: 0 -20px 12px; padding: 10px 20px; background: #262626; border-bottom: 1px solid #555; }
+  .menu h1 { font-size: 18px; margin: 0 14px 0 0; }
+  .menu a { color: #b0b0b0; text-decoration: none; padding: 4px 2px; border-bottom: 2px solid transparent; }
+  .menu a:hover { color: #fff; }
+  .menu a.ici { color: #f0a000; border-bottom-color: #f0a000; }
   p { margin: 4px 0 10px; color: #b0b0b0; }
-  canvas { display: block; background: #f4f4f4; border: 1px solid #555; }
+  canvas { display: block; background: #f4f4f4; border: 1px solid #555; box-sizing: border-box; }
+  /* Un dessin prend la largeur de sa colonne : jamais d'ascenseur horizontal. */
+  .gauche canvas { width: 100%; height: auto; }
   #plan { cursor: crosshair; }
   .barre { display: flex; gap: 10px 22px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
   .barre b { color: #fff; font-size: 16px; }
   button, select, input { background: #333; color: #eee; border: 1px solid #666; padding: 6px 12px; font: inherit; cursor: pointer; }
   button.action { background: #7a4a00; border-color: #f0a000; }
   button:disabled { opacity: 0.4; cursor: default; }
-  table { border-collapse: collapse; margin-top: 8px; width: 1200px; }
+  table { border-collapse: collapse; margin-top: 8px; width: 100%; }
   th, td { text-align: left; padding: 3px 10px; border-bottom: 1px solid #3a3a3a; }
   th { color: #b0b0b0; font-weight: normal; }
   h2 { font-size: 15px; margin: 18px 0 0; }
-  .scene { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
-  .cote { width: 320px; }
+  /* Deux colonnes : le plan sur les trois quarts, le pilotage et les informations sur le dernier quart. */
+  /* "minmax(0, ...)" : une colonne ne s'élargit jamais pour son contenu. */
+  /* Trois blocs : les dessins, le pilotage, puis la légende et l'historique sous les dessins. */
+  .scene { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 0 20px; align-items: start;
+           grid-template-areas: "gauche cote" "bas cote"; }
+  .gauche { grid-area: gauche; }
+  .cote { grid-area: cote; }
+  .bas { grid-area: bas; overflow-wrap: anywhere; }
+  /* Sur un petit écran, une seule colonne : les dessins, le pilotage dessous, puis la légende et l'historique. */
+  @media (max-width: 1100px) { .scene { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "gauche" "cote" "bas"; } }
+  .boutons { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+  .boutons select { width: 100%; }
+  .ligne { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .ligne select { flex: 1; min-width: 0; }
+  #consigne { min-height: 2.4em; }
+  select.lignes { padding: 2px 4px; font-size: 12px; text-transform: none; letter-spacing: 0; }
   .encart { border: 1px solid #555; background: #262626; padding: 10px 12px; margin-bottom: 12px; }
   .encart h3 { font-size: 13px; margin: 0 0 8px; color: #b0b0b0; font-weight: normal; text-transform: uppercase; letter-spacing: 1px; }
   #digitale { font: bold 34px "DejaVu Sans Mono", Consolas, monospace; color: #7dff9a; background: #0c160f; padding: 6px 10px; text-align: center; letter-spacing: 2px; }
@@ -35,25 +56,14 @@
 </style>
 </head>
 <body>
-<h1>FoLoSo - simulateur de halle : un pont, un train, des bobines</h1>
-<p id="consigne">Chargement...</p>
-<div class="barre">
-  <button class="action" id="train">Train plein arrive</button>
-  <button class="action" id="decharger">Décharger</button>
-  <button class="action" id="preparer">Préparer</button>
-  <button class="action" id="charger">Charger</button>
-  <button class="action" id="garer">Ranger le pont</button>
-  <label>Vitesse <select id="vitesse"><option value="5">x 5</option><option value="10">x 10</option><option value="20" selected>x 20</option><option value="60">x 60</option></select></label>
-  <button id="vider">Tout vider</button>
-</div>
-<div class="barre">
-  <label>Zone <select id="zonehumain"></select></label>
-  <button class="action" id="entrer">Un humain entre</button>
-  <button class="action" id="sortir">L'humain sort</button>
-  <a href="/parametres" style="color:#f0a000">Paramètres</a>
+<div class="menu">
+  <h1>FoLoSo</h1>
+  <a href="/" class="ici">Halle</a>
+  <a href="/parametres">Paramètres</a>
 </div>
 <div class="scene">
 <div class="gauche">
+<p id="consigne">Chargement...</p>
 <canvas id="plan" width="1200" height="400"></canvas>
 <div class="barre">
   <span>En halle : <b id="halle">-</b></span>
@@ -70,11 +80,35 @@
 </div>
 <div class="cote">
   <div class="encart">
+    <h3>Train et bobines</h3>
+    <div class="boutons">
+      <button class="action" id="train">Train plein arrive</button>
+      <button class="action" id="decharger">Décharger</button>
+      <button class="action" id="preparer">Préparer</button>
+      <button class="action" id="charger">Charger</button>
+    </div>
+  </div>
+  <div class="encart">
+    <h3>Pont</h3>
+    <div class="boutons">
+      <button class="action" id="garer">Ranger le pont</button>
+    </div>
+  </div>
+  <div class="encart">
+    <h3>Humain</h3>
+    <div class="ligne"><label for="zonehumain">Zone</label><select id="zonehumain"></select></div>
+    <div class="boutons">
+      <button class="action" id="entrer">Un humain entre</button>
+      <button class="action" id="sortir">L'humain sort</button>
+    </div>
+  </div>
+  <div class="encart">
     <h3>Horloge de la simulation</h3>
     <div id="digitale">00:00:00</div>
     <canvas id="analogique" width="160" height="160" style="display:none;margin:0 auto;background:none;border:none"></canvas>
     <div class="barre" style="margin-bottom:0">
       <label>Affichage <select id="cadran"><option value="digitale">digitale</option><option value="analogique">analogique</option></select></label>
+      <label>Vitesse <select id="vitesse"><option value="5">x 5</option><option value="10">x 10</option><option value="20" selected>x 20</option><option value="60">x 60</option></select></label>
       <button id="pause">Pause</button>
     </div>
   </div>
@@ -89,16 +123,20 @@
     <button id="choixannuler">Annuler</button>
   </div>
   <div class="encart">
-    <h3>Suivi des traitements</h3>
+    <h3>Suivi des traitements - afficher <select id="lignessuivi" class="lignes"><option value="0">TOUT</option><option>5</option><option selected>10</option><option>25</option><option>50</option><option>100</option></select> lignes</h3>
     <div id="suivi">Aucun traitement pour l'instant.</div>
   </div>
   <div class="encart">
     <h3>Bobines à surveiller</h3>
     <div id="surveiller">Aucune.</div>
   </div>
+  <div class="encart">
+    <h3>Remise à zéro</h3>
+    <div class="boutons"><button id="vider">Tout vider</button></div>
+  </div>
 </div>
-</div>
-<p>Bobines couchées sur l'arrondi : <span style="color:#7fd0a0">&#9679; petite (<span id="d1">-</span> m)</span> &nbsp; <span style="color:#4f86d6">&#9679; moyenne (<span id="d2">-</span> m)</span> &nbsp; <span style="color:#b0507a">&#9679; grosse (<span id="d3">-</span> m)</span>.
+<div class="bas">
+<p style="margin-top:10px">Bobines couchées sur l'arrondi : <span style="color:#7fd0a0">&#9679; petite (<span id="d1">-</span> m)</span> &nbsp; <span style="color:#4f86d6">&#9679; moyenne (<span id="d2">-</span> m)</span> &nbsp; <span style="color:#b0507a">&#9679; grosse (<span id="d3">-</span> m)</span>.
 Deux niveaux : au sol dans un berceau, ou au-dessus dans le creux entre deux bobines de la taille de la zone.
 Un trait noir : bobine cerclée. Un cadre brun : bobine emballée, prête à partir.
 Un point vert : bobine vérifiée par un humain. Une zone hachurée en rouge est fermée : le pont n'y entre pas.
@@ -107,11 +145,14 @@ L'horloge tourne à la vitesse choisie, même quand le pont ne fait rien. Le car
 Dans le suivi, chaque traitement en cours peut être terminé, prolongé ou mis en anomalie. Un cadre rouge : bobine en anomalie, qui attend la décision d'un humain. Une croix noire : rebut. Un "2" : déclassée, second choix.
 Quand un humain est dans une zone, un clic sur une de ses bobines permet de la juger, et de revoir une décision déjà prise.
 La zone des rebuts ne reçoit que des bobines au rebut : "Préparer" les y porte.</p>
-<h2>Historique (<span id="total">0</span> mouvements, les plus récents en premier)</h2>
+<h2>Historique - afficher <select id="ligneshistorique" class="lignes"><option value="0">TOUT</option><option>5</option><option selected>10</option><option>25</option><option>50</option><option>100</option></select> lignes</h2>
+<p style="margin:4px 0 0"><span id="total">0</span> mouvements en tout, les plus récents en premier.</p>
 <table>
   <thead><tr><th>Horloge</th><th>Opération</th><th>Bobine</th><th>Taille</th><th>État</th><th>De</th><th>Vers</th><th>Durée</th></tr></thead>
   <tbody id="historique"></tbody>
 </table>
+</div>
+</div>
 <script>
 const plan = document.getElementById('plan');
 const profil = document.getElementById('profil');
@@ -472,7 +513,14 @@ function suivi() {
   const nomZone = (poste) => (plan0.closable[zoneDuPoste(poste)] || { name: 'du poste' }).name;
   const humainLa = (poste) => Boolean(etat.human) && etat.human.zone === zoneDuPoste(poste);
   const bouton = (agir, t, libelle, actif = true) => `<button data-agir="${agir}" data-poste="${t.post}" data-bobine="${t.coil}"${actif && !occupe ? '' : ' disabled'}>${libelle}</button>`;
-  const lignes = (etat.log || []).slice(-20).reverse().map((t) => {
+  // La limite ne coupe que les traitements terminés : un traitement en cours ou une anomalie
+  // en attente de décision reste toujours affiché, et ne compte pas dans la limite.
+  const limite = Number(el('lignessuivi').value) || Infinity;
+  let finis = 0;
+  const lignes = (etat.log || []).slice().reverse().filter((t) => {
+    const vivant = t.anomaly ? !t.decision : heure < t.end;
+    return vivant || ++finis <= limite;
+  }).map((t) => {
     const quoi = `bob. ${t.coil} - ${NOMS_TRAITEMENTS[t.kind]}`;
     if (t.anomaly) {
       const anomalie = `anomalie "${libelle(plan0.anomalyTypes, t.anomaly)}"`;
@@ -985,6 +1033,18 @@ async function fin() {
   dernier = null;
 }
 
+// Donne aux trois dessins la largeur de leur colonne, et en déduit l'échelle du plan, en pixels par mètre.
+// Rend vrai si la taille a changé.
+function ajuster() {
+  const largeur = Math.max(300, Math.floor(document.querySelector('.gauche').clientWidth));
+  if (largeur === plan.width && plan.height > 0 && echelle === plan.width / plan0.length) return false;
+  plan.width = largeur; travee.width = largeur; profil.width = largeur;
+  echelle = largeur / plan0.length;
+  plan.height = Math.round(plan0.width * echelle);
+  travee.height = Math.round(plan0.top * echelle) + 40;      // la hauteur sous crochet, plus la poutre et les noms
+  return true;
+}
+
 function occuper(oui) {
   occupe = oui;
   for (const id of ['train', 'decharger', 'preparer', 'charger', 'garer', 'vider', 'zonehumain', 'pause']) el(id).disabled = oui;
@@ -1023,9 +1083,10 @@ async function operation(route, attente) {
 }
 
 async function historique() {
-  const reponse = await lire('/api/history');
+  const limite = Number(el('ligneshistorique').value);     // 0 : tout
+  const reponse = await lire('/api/history?max=' + limite);
   texte('total', reponse.total);
-  el('historique').innerHTML = reponse.lines.slice(0, 20).map((l) =>
+  el('historique').innerHTML = reponse.lines.map((l) =>
     `<tr><td>${l.clock === undefined ? new Date(l.date).toLocaleTimeString('fr-FR') : hms(l.clock)}</td><td>${l.operation}</td><td>${l.coil}</td><td>${l.size || ''}</td><td>${l.status || ''}</td><td>${l.from}</td><td>${l.to}</td><td>${l.seconds === '' ? '' : l.seconds + ' s'}</td></tr>`).join('');
 }
 
@@ -1036,6 +1097,14 @@ el('preparer').addEventListener('click', () => operation('/api/prepare', 'Calcul
 el('charger').addEventListener('click', () => operation('/api/load', 'Calcul du chargement...'));
 el('garer').addEventListener('click', () => operation('/api/park', 'Calcul du trajet vers le garage...'));
 el('pause').addEventListener('click', () => { pause = !pause; texte('pause', pause ? 'Reprendre' : 'Pause'); dernierBattement = performance.now(); });
+// Le nombre de lignes affichées, pour le suivi et pour l'historique. Le choix est gardé d'une visite à l'autre.
+for (const id of ['lignessuivi', 'ligneshistorique']) {
+  try { const garde = localStorage.getItem('foloso-' + id); if (garde !== null && [...el(id).options].some((o) => o.value === garde)) el(id).value = garde; } catch { /* sans importance */ }
+  el(id).addEventListener('change', () => {
+    try { localStorage.setItem('foloso-' + id, el(id).value); } catch { /* sans importance */ }
+    if (id === 'lignessuivi') { if (etat) suivi(); } else historique();
+  });
+}
 // Le choix du cadran est gardé d'une visite à l'autre, quand le navigateur le permet.
 el('cadran').addEventListener('change', () => { try { localStorage.setItem('foloso-cadran', el('cadran').value); } catch { /* sans importance */ } cadran(); });
 // Le survol : on retient le point, et le panneau se met à jour avec l'horloge.
@@ -1098,15 +1167,15 @@ plan.addEventListener('click', async (evenement) => {
     heure = etat.clock;
     reglages = await lire('/api/config');
     try { el('cadran').value = localStorage.getItem('foloso-cadran') || 'digitale'; } catch { /* sans importance */ }
-    echelle = plan.width / plan0.length;
     preparerGauches();
     // Le choix de la rangée : une ligne par rangée de la halle, du haut vers la voie.
     RANGEES().forEach((y, n) => el('rangee').add(new Option(`${n + 1} (y = ${y} m)`, n)));
     el('rangee').add(new Option('la voie', RANGEES().length));
     plan0.closable.forEach((zone, n) => el('zonehumain').add(new Option(zone.name, n)));
     occuper(false);
-    plan.height = Math.round(plan0.width * echelle);
-    travee.height = Math.round(plan0.top * echelle) + 40;      // la hauteur sous crochet, plus la poutre et les noms
+    ajuster();
+    // La fenêtre change de taille, ou la colonne : les dessins suivent.
+    new ResizeObserver(() => { if (ajuster()) { dessinerPlan(null); dessinerTravee(null); dessinerProfil(null); } }).observe(document.querySelector('.gauche'));
     plan0.coilDiameters.forEach((d, i) => { document.getElementById('d' + (i + 1)).textContent = String(d).replace('.', ','); });
     dessinerPlan(null);
     dessinerProfil(null);
