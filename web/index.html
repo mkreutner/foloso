@@ -30,7 +30,7 @@
   /* Trois blocs : les dessins, le pilotage, puis la légende et l'historique sous les dessins. */
   .scene { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 0 20px; align-items: start;
            grid-template-areas: "gauche cote" "bas cote"; }
-  .gauche { grid-area: gauche; }
+  .gauche { grid-area: gauche; margin-bottom: 12px; }
   .cote { grid-area: cote; }
   .bas { grid-area: bas; overflow-wrap: anywhere; }
   /* Sur un petit écran, une seule colonne : les dessins, le pilotage dessous, puis la légende et l'historique. */
@@ -40,6 +40,8 @@
   .ligne { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
   .ligne select { flex: 1; min-width: 0; }
   #consigne { min-height: 2.4em; }
+  #destinataires label { display: block; padding: 2px 0; cursor: pointer; }
+  #destinataires input { padding: 0; margin-right: 6px; }
   select.lignes { padding: 2px 4px; font-size: 12px; text-transform: none; letter-spacing: 0; }
   .encart { border: 1px solid #555; background: #262626; padding: 10px 12px; margin-bottom: 12px; }
   .encart h3 { font-size: 13px; margin: 0 0 8px; color: #b0b0b0; font-weight: normal; text-transform: uppercase; letter-spacing: 1px; }
@@ -81,12 +83,30 @@
 <div class="cote">
   <div class="encart">
     <h3>Train et bobines</h3>
+    <div class="ligne"><label for="fournisseur">Fournisseur</label><select id="fournisseur"><option value="0">plusieurs fournisseurs</option></select></div>
     <div class="boutons">
       <button class="action" id="train">Train plein arrive</button>
+      <button class="action" id="trainvide">Train vide arrive</button>
+      <button class="action" id="trainpart">Le train part</button>
+    </div>
+    <div class="boutons" style="margin-top:8px">
       <button class="action" id="decharger">Décharger</button>
       <button class="action" id="preparer">Préparer</button>
       <button class="action" id="charger">Charger</button>
     </div>
+    <div style="margin-top:8px;color:#b0b0b0">Destinataires que ce train accepte :</div>
+    <div id="destinataires"></div>
+  </div>
+  <div class="encart" id="cartecamions">
+    <h3>Camions</h3>
+    <div class="ligne"><label for="placecamion">Place</label><select id="placecamion"></select></div>
+    <div class="ligne"><label for="pourcamion">Pour</label><select id="pourcamion"></select></div>
+    <div class="boutons">
+      <button class="action" id="camionarrive">Un camion arrive</button>
+      <button class="action" id="camioncharge">Charger le camion</button>
+      <button class="action" id="camionpart">Le camion part</button>
+    </div>
+    <div id="camions" style="margin-top:8px;color:#b0b0b0"></div>
   </div>
   <div class="encart">
     <h3>Pont</h3>
@@ -114,7 +134,7 @@
   </div>
   <div class="encart">
     <h3>Informations</h3>
-    <div id="infos">Passe la souris sur la halle : bobine, poste, zone, wagon, porte, pont.</div>
+    <div id="infos">Passe la souris sur la halle : bobine, poste, zone, wagon, camion, porte, pont.</div>
   </div>
   <div class="encart" id="choix">
     <h3 id="choixtitre">Choix</h3>
@@ -138,6 +158,7 @@
 <div class="bas">
 <p style="margin-top:10px">Bobines couchées sur l'arrondi : <span style="color:#7fd0a0">&#9679; petite (<span id="d1">-</span> m)</span> &nbsp; <span style="color:#4f86d6">&#9679; moyenne (<span id="d2">-</span> m)</span> &nbsp; <span style="color:#b0507a">&#9679; grosse (<span id="d3">-</span> m)</span>.
 Deux niveaux : au sol dans un berceau, ou au-dessus dans le creux entre deux bobines de la taille de la zone.
+Chaque bobine vient d'un fournisseur et part chez un destinataire : le survol le dit. Un train arrive plein ou vide, et repart quand tu le décides. Il ne prend que les bobines d'un client livré par train, parmi les destinataires cochés, un camion que celles de son destinataire, et le camion de l'aciérie que les rebuts.
 Un trait noir : bobine cerclée. Un cadre brun : bobine emballée, prête à partir.
 Un point vert : bobine vérifiée par un humain. Une zone hachurée en rouge est fermée : le pont n'y entre pas.
 Sur un poste, une barre montre l'avancement du traitement : la bobine ne change d'état qu'à la fin.
@@ -148,7 +169,7 @@ La zone des rebuts ne reçoit que des bobines au rebut : "Préparer" les y porte
 <h2>Historique - afficher <select id="ligneshistorique" class="lignes"><option value="0">TOUT</option><option>5</option><option selected>10</option><option>25</option><option>50</option><option>100</option></select> lignes</h2>
 <p style="margin:4px 0 0"><span id="total">0</span> mouvements en tout, les plus récents en premier.</p>
 <table>
-  <thead><tr><th>Horloge</th><th>Opération</th><th>Bobine</th><th>Taille</th><th>État</th><th>De</th><th>Vers</th><th>Durée</th></tr></thead>
+  <thead><tr><th>Horloge</th><th>Opération</th><th>Bobine</th><th>Taille</th><th>État</th><th>Destinataire</th><th>De</th><th>Vers</th><th>Durée</th></tr></thead>
   <tbody id="historique"></tbody>
 </table>
 </div>
@@ -197,10 +218,15 @@ const NOMS_TAILLES = ['', 'petites', 'moyennes', 'grosses'];
 
 // Une place est un wagon, un berceau (cradle, au sol), un creux (saddle, au-dessus, entre deux berceaux)
 // ou un poste de cerclage ou d'emballage (post, au sol).
-const placesDe = (kind) => ({ wagon: etat.wagons, cradle: etat.cradles, saddle: etat.saddles, post: etat.posts }[kind]);
-const planDe = (kind) => ({ wagon: plan0.wagons, cradle: plan0.cradles, saddle: plan0.saddles, post: plan0.posts }[kind]);
+// Sur le train et sur un camion, la place est une berce : un wagon ou un camion en porte plusieurs.
+const placesDe = (kind) => ({ wagon: etat.wagons, truck: etat.truckBerths || [], cradle: etat.cradles, saddle: etat.saddles, post: etat.posts }[kind]);
+const planDe = (kind) => ({ wagon: plan0.wagons, truck: plan0.truckBerths, cradle: plan0.cradles, saddle: plan0.saddles, post: plan0.posts }[kind]);
+// Le camion présent sur la place qui porte cette berce : le nom de son partenaire, ou rien.
+const camionDe = (berce) => (etat.trucks || [])[plan0.truckBerths[berce - 1][2] - 1];
+// Une berce de wagon ou de camion : une place hors de la halle, où l'humain ne va pas.
+const surVehicule = (lieu) => lieu.kind === 'wagon' || lieu.kind === 'truck';
 const centreDe = (lieu) => planDe(lieu.kind)[lieu.index - 1];
-const bobineDe = (lieu) => (lieu.kind === 'wagon' && !etat.train ? 0 : placesDe(lieu.kind)[lieu.index - 1]);
+const bobineDe = (lieu) => ((lieu.kind === 'wagon' && !etat.train) || (lieu.kind === 'truck' && !camionDe(lieu.index)) ? 0 : placesDe(lieu.kind)[lieu.index - 1]);
 const zoneDe = (lieu) => plan0.zones[centreDe(lieu)[2] - 1];
 
 // Le berceau de gauche sous un creux (son rang dans le tableau, à partir de 0). Celui de droite est le suivant.
@@ -216,6 +242,7 @@ const gaucheDe = (creux) => gauches[creux];
 function sommetDe(lieu, numero) {
   const d = diametreDe(numero);
   if (lieu.kind === 'wagon') return plan0.wagonHeight + d;
+  if (lieu.kind === 'truck') return plan0.truckHeight + d;
   if (lieu.kind === 'cradle' || lieu.kind === 'post') return d;
   // Dans un creux : trois cercles qui se touchent.
   const zone = zoneDe(lieu), dessous = plan0.coilDiameters[zone.size - 1] / 2;
@@ -224,10 +251,10 @@ function sommetDe(lieu, numero) {
 
 // Toutes les bobines posées, avec leur place. Les creux d'abord : ce sont elles qu'on voit du dessus.
 function* posees() {
-  for (const kind of ['saddle', 'cradle', 'post', 'wagon']) {
+  for (const kind of ['saddle', 'cradle', 'post', 'wagon', 'truck']) {
     if (kind === 'wagon' && !etat.train) continue;
     const places = placesDe(kind);
-    for (let n = 0; n < places.length; n++) if (places[n]) yield { kind, index: n + 1, numero: places[n] };
+    for (let n = 0; n < places.length; n++) if (places[n] && bobineDe({ kind, index: n + 1 })) yield { kind, index: n + 1, numero: places[n] };
   }
 }
 
@@ -239,10 +266,14 @@ function hauteurEn(x, y) {
     if (Math.abs(x - cx) <= diametreDe(lieu.numero) / 2 && Math.abs(y - cy) <= plan0.coilWidth / 2) h = Math.max(h, sommetDe(lieu, lieu.numero));
   }
   if (etat.train) {
-    for (const [wx, wy] of plan0.wagons) {
+    for (const [wx, wy] of plan0.wagonBodies) {
       if (Math.abs(x - wx) <= plan0.wagonLength / 2 && Math.abs(y - wy) <= plan0.wagonWidth / 2) h = Math.max(h, plan0.wagonHeight);
     }
   }
+  plan0.trucks.forEach((camion, t) => {
+    if (!(etat.trucks || [])[t]) return;
+    if (Math.abs(x - camion.x) <= plan0.truckLength / 2 && Math.abs(y - camion.y) <= plan0.truckWidth / 2) h = Math.max(h, plan0.truckHeight);
+  });
   return h;
 }
 
@@ -259,6 +290,7 @@ function bobineEn(x, y) {
 // un creux vide dont les deux berceaux sont occupés. Le Fortran juge le reste (tailles, état de la bobine).
 function* destinations() {
   if (etat.train) for (let w = 0; w < etat.wagons.length; w++) if (!etat.wagons[w]) yield { kind: 'wagon', index: w + 1 };
+  for (let b = 0; b < plan0.truckBerths.length; b++) if (camionDe(b + 1) && !etat.truckBerths[b]) yield { kind: 'truck', index: b + 1 };
   for (let n = 0; n < etat.cradles.length; n++) if (!etat.cradles[n]) yield { kind: 'cradle', index: n + 1 };
   for (let n = 0; n < etat.posts.length; n++) if (!etat.posts[n]) yield { kind: 'post', index: n + 1 };
   for (let n = 0; n < etat.saddles.length; n++) {
@@ -272,7 +304,8 @@ function destinationEn(x, y) {
   let meilleure = null, distance = Infinity;
   for (const lieu of destinations()) {
     const [cx, cy] = centreDe(lieu);
-    const portee = lieu.kind === 'wagon' ? plan0.wagonLength / 2 : lieu.kind === 'post' ? 1.7 : zoneDe(lieu).pitch / 2;
+    const portee = lieu.kind === 'wagon' ? plan0.wagonLength / plan0.wagonCradles / 2 : lieu.kind === 'truck' ? plan0.truckLength / plan0.truckCradles / 2
+      : lieu.kind === 'post' ? 1.7 : zoneDe(lieu).pitch / 2;
     if (Math.abs(y - cy) > plan0.coilWidth * 0.75 || Math.abs(x - cx) > portee) continue;
     if (Math.abs(x - cx) < distance) { distance = Math.abs(x - cx); meilleure = lieu; }
   }
@@ -345,7 +378,9 @@ function dessinerPlan(crochet) {
     ctx.strokeStyle = '#999'; ctx.lineWidth = 1; ctx.setLineDash([5, 4]); ctx.strokeRect(x, y, l, h); ctx.setLineDash([]);
     ctx.fillStyle = '#555'; ctx.font = 'bold 12px Arial'; ctx.textAlign = 'center';
     // Le nom en haut de la zone, pour ne pas gêner les postes.
-    ctx.fillText(zone.name, x + l / 2, zone.kind === 'truck' ? y + h / 2 + 4 : y - 3);
+    // Le nom d'une place de camion est à gauche : le camion se gare au milieu.
+    if (zone.kind === 'truck') { ctx.textAlign = 'left'; ctx.fillText(zone.name, x + 6, y + h / 2 + 4); ctx.textAlign = 'center'; }
+    else ctx.fillText(zone.name, x + l / 2, y - 3);
   }
   // Les postes de cerclage, d'emballage, de vérification et de rebuts : un cadre par poste.
   ctx.strokeStyle = '#b08030'; ctx.lineWidth = 1;
@@ -378,13 +413,32 @@ function dessinerPlan(crochet) {
   etat.posts.forEach((b, n) => { if (b) bobine(ctx, plan0.posts[n][0], plan0.posts[n][1], b); });
   etat.saddles.forEach((b, n) => { if (b) bobine(ctx, plan0.saddles[n][0], plan0.saddles[n][1], b, true); });
   // Le train.
+  // Une berce vide : un cadre clair sur le plancher du wagon ou du camion.
+  const berce = (x, y) => {
+    const l = plan0.coilDiameters[2] * echelle, h = plan0.coilWidth * echelle;
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1; ctx.strokeRect(x * echelle - l / 2, y * echelle - h / 2, l, h);
+  };
   if (etat.train) {
-    plan0.wagons.forEach(([x, y], w) => {
+    for (const [x, y] of plan0.wagonBodies) {
       ctx.fillStyle = '#6b5a45';
       ctx.fillRect((x - plan0.wagonLength / 2) * echelle, (y - plan0.wagonWidth / 2) * echelle, plan0.wagonLength * echelle, plan0.wagonWidth * echelle);
-      if (etat.wagons[w]) bobine(ctx, x, y, etat.wagons[w]);
-    });
+    }
+    plan0.wagons.forEach(([x, y], w) => { if (etat.wagons[w]) bobine(ctx, x, y, etat.wagons[w]); else berce(x, y); });
   }
+  // Les camions présents : le plateau, la cabine du côté du mur le plus proche, puis les bobines.
+  plan0.trucks.forEach((camion, t) => {
+    if (!(etat.trucks || [])[t]) return;
+    const gauche = (camion.x - plan0.truckLength / 2) * echelle, haut = (camion.y - plan0.truckWidth / 2) * echelle;
+    ctx.fillStyle = '#4d5b66';
+    ctx.fillRect(gauche, haut, plan0.truckLength * echelle, plan0.truckWidth * echelle);
+    const cabine = 2.2 * echelle, versDroite = camion.x > plan0.length / 2;
+    ctx.fillStyle = '#2f3a42';
+    ctx.fillRect(versDroite ? gauche + plan0.truckLength * echelle + 2 : gauche - cabine - 2, haut + 1, cabine, plan0.truckWidth * echelle - 2);
+  });
+  plan0.truckBerths.forEach(([x, y], b) => {
+    if (!camionDe(b + 1)) return;
+    if (etat.truckBerths[b]) bobine(ctx, x, y, etat.truckBerths[b]); else berce(x, y);
+  });
   if (courant) {
     ctx.strokeStyle = 'rgba(212,32,32,0.7)'; ctx.lineWidth = 2;
     ctx.beginPath();
@@ -543,7 +597,7 @@ const libelle = (liste, cle) => (liste.find((e) => e.key === cle) || { label: cl
 // --- Le jugement d'une bobine par l'humain ----------------------------------
 // La bobine est-elle dans la zone où se trouve l'humain ?
 function humainPres(lieu) {
-  if (!etat.human || lieu.kind === 'wagon') return false;
+  if (!etat.human || surVehicule(lieu)) return false;
   const zone = plan0.closable[etat.human.zone], [x, y] = centreDe(lieu);
   return x >= zone.x1 && x <= zone.x2 && y >= zone.y1 && y <= zone.y2;
 }
@@ -554,7 +608,7 @@ function surveiller() {
   const lignes = [];
   for (const lieu of posees()) {
     const dossier = (etat.cases || {})[lieu.numero];
-    if (!dossier || lieu.kind === 'wagon') continue;
+    if (!dossier || surVehicule(lieu)) continue;
     const sort = dossier.decision ? NOMS_SORTS[dossier.decision] : 'en attente de décision';
     const actif = humainPres(lieu) && !occupe;
     lignes.push(`<div class="${dossier.decision ? '' : 'alerte'}">bob. ${lieu.numero} - ${libelle(plan0.anomalyTypes, dossier.anomaly)} - ${sort}<div>${nomDe(lieu)}</div>`
@@ -633,7 +687,8 @@ const NOMS_POSTES = { strapping: 'cerclage', packing: 'emballage', check: 'véri
 
 // Le nom d'une place : "zone G1, rangée 2, berceau 7", "cerclage, poste 2", "wagon 3".
 function nomDe(lieu) {
-  if (lieu.kind === 'wagon') return 'wagon ' + lieu.index;
+  if (lieu.kind === 'wagon') return `wagon ${plan0.wagons[lieu.index - 1][2]}, berce ${((lieu.index - 1) % plan0.wagonCradles) + 1}`;
+  if (lieu.kind === 'truck') return `camion ${plan0.trucks[plan0.truckBerths[lieu.index - 1][2] - 1].name}, berce ${((lieu.index - 1) % plan0.truckCradles) + 1}`;
   if (lieu.kind === 'post') {
     const sorte = plan0.posts[lieu.index - 1][2];
     return `${NOMS_POSTES[sorte]}, poste ${plan0.posts.slice(0, lieu.index).filter((p) => p[2] === sorte).length}`;
@@ -661,6 +716,14 @@ function direTraitement(poste) {
 }
 
 // Les lignes à afficher pour le point (x, y). La première est le titre.
+// Un partenaire d'après son nom, et la façon dont il se sert.
+const partenaire = (nom) => (plan0.partners || []).find((p) => p.name === nom);
+function parOu(nom) {
+  const p = partenaire(nom);
+  if (!p) return 'inconnu';
+  return p.train && p.truck ? 'train ou camion' : p.train ? 'train seulement' : 'camion seulement';
+}
+
 function decrire(x, y) {
   const dans = (r) => x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2;
   // L'humain.
@@ -674,9 +737,12 @@ function decrire(x, y) {
     const n = bobineDe(lieu), taille = tailleDe(n);
     const lignes = [`Bobine ${n}`, `${['petite', 'moyenne', 'grosse'][taille - 1]}, ${String(diametreDe(n)).replace('.', ',')} m de diamètre`,
       `état : ${NOMS_ETATS[statutDe(n)]}${verifiee(n) ? ', vérifiée' : ''}`, `place : ${nomDe(lieu)}`];
+    const origine = (etat.origin || {})[n], destinataire = (etat.dest || {})[n];
+    if (origine) lignes.push(`vient de : ${origine}`);
+    if (destinataire) lignes.push(`part chez : ${destinataire} (${parOu(destinataire)})`);
     const sort = etat.flags && etat.flags[n];
     if (sort === 'blocked') lignes.push('EN ANOMALIE : attend la décision d\'un humain', 'le pont ne peut pas la prendre');
-    if (sort === 'scrap') lignes.push('REBUT : plus de traitement, pas de départ en train');
+    if (sort === 'scrap') lignes.push('REBUT : plus de traitement, ne part que par le camion de l\'aciérie');
     if (sort === 'second') lignes.push('déclassée : second choix');
     const dossier = (etat.cases || {})[n];
     if (dossier) lignes.push(`dossier : ${libelle(plan0.anomalyTypes, dossier.anomaly)}, ${dossier.decision ? 'décision "' + libelle(plan0.decisions, dossier.decision) + '" à ' + hms(dossier.at) : 'en attente'}`);
@@ -695,10 +761,23 @@ function decrire(x, y) {
     } else lignes.push(sorte === 'scrap' ? 'reçoit les bobines au rebut, de toute taille' : 'aucun traitement : un humain vient vérifier');
     return lignes;
   }
-  // Un wagon.
-  if (etat.train) for (let w = 0; w < plan0.wagons.length; w++) {
-    const [wx, wy] = plan0.wagons[w];
-    if (Math.abs(x - wx) <= plan0.wagonLength / 2 && Math.abs(y - wy) <= plan0.wagonWidth / 2) return [`Wagon ${w + 1}`, 'vide', 'ne reçoit que des bobines emballées'];
+  // Un wagon : ses berces, et d'où vient le train.
+  if (etat.train) for (let w = 0; w < plan0.wagonBodies.length; w++) {
+    const [wx, wy] = plan0.wagonBodies[w];
+    if (Math.abs(x - wx) > plan0.wagonLength / 2 || Math.abs(y - wy) > plan0.wagonWidth / 2) continue;
+    const prises = plan0.wagons.filter((berth, b) => berth[2] === w + 1 && etat.wagons[b]).length;
+    return [`Wagon ${w + 1}`, `berces occupées : ${prises} / ${plan0.wagonCradles}`, etat.trainFrom ? `train venu de : ${etat.trainFrom}` : 'train arrivé vide',
+      'ne reçoit que des bobines emballées', etat.trainDest ? `pour : ${etat.trainDest.join(', ') || 'personne'}` : 'pour tout client livré par train'];
+  }
+  // Un camion, ou sa place vide.
+  for (let t = 0; t < plan0.trucks.length; t++) {
+    const zone = plan0.areas.filter((a) => a.kind === 'truck')[t], pour = (etat.trucks || [])[t];
+    if (!dans(zone)) continue;
+    if (!pour) return [`Place de camion ${zone.name}`, 'libre', 'fais arriver un camion avec la carte "Camions"'];
+    const prises = plan0.truckBerths.filter((berth, b) => berth[2] === t + 1 && etat.truckBerths[b]).length;
+    const acierie = (partenaire(pour) || {}).kind === 'steelworks';
+    return [`Camion, place ${zone.name}`, `pour : ${pour}`, `berces occupées : ${prises} / ${plan0.truckCradles}`,
+      acierie ? 'ne prend que des bobines au rebut' : 'ne prend que les bobines emballées de ce destinataire'];
   }
   // Le pont au repos, et son garage.
   if (!courant && etat.crane && Math.hypot(x - etat.crane.x, y - etat.crane.y) < 1.5) return ['Pont roulant', `crochet en x = ${etat.crane.x.toFixed(1)} m, y = ${etat.crane.y.toFixed(1)} m`, 'au repos'];
@@ -719,7 +798,6 @@ function decrire(x, y) {
     lignes.push(etat.human && etat.human.zone === z ? 'FERMÉE : un humain y travaille' : 'ouverte au pont');
     return lignes;
   }
-  for (const zone of plan0.areas) if (zone.kind === 'truck' && dans(zone)) return [`Place de camion ${zone.name}`, 'pas encore active'];
   if (Math.abs(y - plan0.wagons[0][1]) < 2.4) return ['Voie ferrée', etat.train ? `train présent, ${etat.wagons.filter((b) => b).length} bobines` : 'pas de train'];
   return ['Halle', `x = ${x.toFixed(1)} m, y = ${y.toFixed(1)} m`];
 }
@@ -899,11 +977,13 @@ function dessinerTravee(crochet) {
   tctx.strokeStyle = '#444'; tctx.lineWidth = 2;
   tctx.beginPath(); tctx.moveTo(0, Z(0)); tctx.lineTo(travee.width, Z(0)); tctx.stroke();
   if (y0 === voie) {
-    if (etat.train) plan0.wagons.forEach(([x], w) => {
-      tctx.fillStyle = '#6b5a45';
-      tctx.fillRect((x - plan0.wagonLength / 2) * echelle, Z(plan0.wagonHeight), plan0.wagonLength * echelle, Z(0) - Z(plan0.wagonHeight));
-      if (etat.wagons[w]) cercle(x, sommetDe({ kind: 'wagon', index: w + 1 }, etat.wagons[w]), etat.wagons[w]);
-    });
+    if (etat.train) {
+      for (const [x] of plan0.wagonBodies) {
+        tctx.fillStyle = '#6b5a45';
+        tctx.fillRect((x - plan0.wagonLength / 2) * echelle, Z(plan0.wagonHeight), plan0.wagonLength * echelle, Z(0) - Z(plan0.wagonHeight));
+      }
+      plan0.wagons.forEach(([x], w) => { if (etat.wagons[w]) cercle(x, sommetDe({ kind: 'wagon', index: w + 1 }, etat.wagons[w]), etat.wagons[w]); });
+    }
   } else {
     for (const zone of plan0.zones) {
       // Seulement les zones qui ont une rangée à cette hauteur.
@@ -960,8 +1040,19 @@ function dessinerProfil(crochet) {
   if (crochet) { pctx.fillStyle = '#f0a000'; pctx.strokeStyle = '#000'; pctx.beginPath(); pctx.arc(X(crochet[3]), Y(crochet[2]), 6, 0, 2 * Math.PI); pctx.fill(); pctx.stroke(); }
 }
 
+// L'état de chaque place de camion, sous les boutons.
+function camions() {
+  el('camions').innerHTML = plan0.trucks.map((place, t) => {
+    const pour = (etat.trucks || [])[t];
+    if (!pour) return `<div>${place.name} : libre</div>`;
+    const prises = plan0.truckBerths.filter((berth, b) => berth[2] === t + 1 && etat.truckBerths[b]).length;
+    return `<div style="color:#e8e8e8">${place.name} : ${pour}, ${prises} / ${plan0.truckCradles} berces</div>`;
+  }).join('');
+}
+
 function compteurs() {
   cadran();
+  camions();
   suivi();
   surveiller();
   informer();
@@ -1047,8 +1138,22 @@ function ajuster() {
 
 function occuper(oui) {
   occupe = oui;
-  for (const id of ['train', 'decharger', 'preparer', 'charger', 'garer', 'vider', 'zonehumain', 'pause']) el(id).disabled = oui;
+  for (const id of ['decharger', 'preparer', 'charger', 'garer', 'vider', 'zonehumain', 'pause']) el(id).disabled = oui;
   // Un seul humain à la fois : il entre s'il n'y en a pas, il sort s'il y en a un.
+  // Un train arrive sur une voie libre, et repart s'il est là. Ses destinataires se cochent quand il est là.
+  const train = Boolean(etat && etat.train);
+  el('train').disabled = oui || train; el('trainvide').disabled = oui || train; el('trainpart').disabled = oui || !train;
+  for (const c of el('destinataires').querySelectorAll('input')) {
+    c.disabled = oui || !train;
+    // Pendant un calcul, on laisse la case comme l'utilisateur vient de la mettre.
+    if (!oui) c.checked = train && (!etat.trainDest || etat.trainDest.includes(c.dataset.nom));
+  }
+  // Un camion arrive sur une place libre ; on le charge et il repart s'il est là.
+  const camion = etat && (etat.trucks || [])[Number(el('placecamion').value) - 1];
+  el('fournisseur').disabled = oui; el('placecamion').disabled = oui; el('pourcamion').disabled = oui;
+  el('camionarrive').disabled = oui || Boolean(camion) || !el('placecamion').value;
+  el('camioncharge').disabled = oui || !camion;
+  el('camionpart').disabled = oui || !camion;
   el('entrer').disabled = oui || Boolean(etat && etat.human);
   el('sortir').disabled = oui || !(etat && etat.human);
 }
@@ -1077,7 +1182,6 @@ async function operation(route, attente) {
   if (!reponse.moves) { etat = reponse.state; heure = etat.clock; occuper(false); courant = null; dessinerPlan(null); dessinerProfil(null); compteurs(); await historique(); texte('consigne', 'Fait.'); return; }
   etat = copie(reponse.before);
   heure = etat.clock;
-  if (route === '/api/load') { etat.train = true; if (reponse.before.wagons.every((b) => b) || !reponse.before.train) etat.wagons = etat.wagons.map(() => 0); }
   texte('consigne', `${reponse.moves.length} mouvements calculés par le Fortran. Le pont travaille...`);
   animer(reponse.moves);
 }
@@ -1087,11 +1191,24 @@ async function historique() {
   const reponse = await lire('/api/history?max=' + limite);
   texte('total', reponse.total);
   el('historique').innerHTML = reponse.lines.map((l) =>
-    `<tr><td>${l.clock === undefined ? new Date(l.date).toLocaleTimeString('fr-FR') : hms(l.clock)}</td><td>${l.operation}</td><td>${l.coil}</td><td>${l.size || ''}</td><td>${l.status || ''}</td><td>${l.from}</td><td>${l.to}</td><td>${l.seconds === '' ? '' : l.seconds + ' s'}</td></tr>`).join('');
+    `<tr><td>${l.clock === undefined ? new Date(l.date).toLocaleTimeString('fr-FR') : hms(l.clock)}</td><td>${l.operation}</td><td>${l.coil}</td><td>${l.size || ''}</td><td>${l.status || ''}</td><td>${l.dest || ''}</td><td>${l.from}</td><td>${l.to}</td><td>${l.seconds === '' ? '' : l.seconds + ' s'}</td></tr>`).join('');
 }
 
 el('rangee').addEventListener('change', () => { if (!courant || occupe === false) dessinerPlan(null); });
-el('train').addEventListener('click', () => operation('/api/train', 'Le train arrive...'));
+el('train').addEventListener('click', () => operation('/api/train?supplier=' + el('fournisseur').value, 'Le train arrive...'));
+el('trainvide').addEventListener('click', () => operation('/api/train/empty', 'Le train arrive...'));
+el('trainpart').addEventListener('click', () => operation('/api/train/leave', 'Le train part...'));
+// Les destinataires du train : toutes les cases cochées veut dire "tous".
+el('destinataires').addEventListener('change', () => {
+  const cases = [...el('destinataires').querySelectorAll('input')];
+  const coches = cases.filter((c) => c.checked).map((c) => c.value);
+  operation('/api/train/dest?list=' + (coches.length === cases.length ? 'all' : coches.join(',')), 'Destinataires du train...');
+});
+// Les camions : la place choisie, et le partenaire pour qui le camion vient.
+el('camionarrive').addEventListener('click', () => operation(`/api/truck/arrive?spot=${el('placecamion').value}&partner=${el('pourcamion').value}`, 'Le camion arrive...'));
+el('camioncharge').addEventListener('click', () => operation('/api/truck/load?spot=' + el('placecamion').value, 'Calcul du chargement du camion...'));
+el('camionpart').addEventListener('click', () => operation('/api/truck/leave?spot=' + el('placecamion').value, 'Le camion part...'));
+el('placecamion').addEventListener('change', () => occuper(occupe));
 el('decharger').addEventListener('click', () => operation('/api/unload', 'Calcul du déchargement...'));
 el('preparer').addEventListener('click', () => operation('/api/prepare', 'Calcul de la préparation...'));
 el('charger').addEventListener('click', () => operation('/api/load', 'Calcul du chargement...'));
@@ -1172,6 +1289,15 @@ plan.addEventListener('click', async (evenement) => {
     RANGEES().forEach((y, n) => el('rangee').add(new Option(`${n + 1} (y = ${y} m)`, n)));
     el('rangee').add(new Option('la voie', RANGEES().length));
     plan0.closable.forEach((zone, n) => el('zonehumain').add(new Option(zone.name, n)));
+    // Les partenaires : les fournisseurs pour le train, ceux qui se servent par camion pour les camions.
+    const ROLES = { client: 'client', site: 'autre site', steelworks: 'rebuts' };
+    plan0.partners.forEach((p, n) => {
+      if (p.kind === 'supplier') el('fournisseur').add(new Option(p.name, n + 1));
+      else if (p.train) el('destinataires').insertAdjacentHTML('beforeend', `<label><input type="checkbox" value="${n + 1}" data-nom="${p.name.replace(/"/g, '&quot;')}">${p.name}</label>`);
+      else if (p.truck) el('pourcamion').add(new Option(`${p.name} (${ROLES[p.kind]})`, n + 1));
+    });
+    plan0.trucks.forEach((place, t) => el('placecamion').add(new Option(place.name, t + 1)));
+    if (plan0.trucks.length === 0) el('cartecamions').style.display = 'none';
     occuper(false);
     ajuster();
     // La fenêtre change de taille, ou la colonne : les dessins suivent.

@@ -1,0 +1,23 @@
+! FoLoSo - les partenaires par défaut. Tous ces noms sont inventés.
+!
+! Ce fichier est une "namelist" Fortran. Le simulateur travaille sur une copie,
+! data/partenaires.nml. Pour changer la liste, modifie cette copie, puis clique
+! "Recharger les partenaires" dans la page de paramétrage.
+!
+! Pour chacun : rôle, nom, se sert-il par train ?, se sert-il par camion ?
+!   supplier    un fournisseur : ses bobines arrivent par train ;
+!   client      un client : par train, par camion, ou les deux ;
+!   site        un autre site : par camion seulement ;
+!   steelworks  l'aciérie, qui reprend les rebuts : par camion seulement.
+! .true. veut dire oui, .false. veut dire non.
+&partner_list
+  count = 8
+  partner(1) = 'supplier',   'Laminoir du Nord',     .true.,  .false.
+  partner(2) = 'supplier',   'Laminoir de l''Est',   .true.,  .false.
+  partner(3) = 'client',     'Tôlerie Martin',       .true.,  .true.
+  partner(4) = 'client',     'Emboutissage Durand',  .true.,  .false.
+  partner(5) = 'client',     'Profilés Lambert',     .false., .true.
+  partner(6) = 'site',       'Site de la Vallée',    .false., .true.
+  partner(7) = 'site',       'Site du Canal',        .false., .true.
+  partner(8) = 'steelworks', 'Aciérie',              .false., .true.
+/

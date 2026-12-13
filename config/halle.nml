@@ -32,13 +32,22 @@
 /
 
 &train
-  wagons = 10                      ! nombre de wagons
-  first_x = 24.0                   ! centre du premier wagon
-  pitch_x = 8.0                    ! pas entre deux wagons
+  wagons = 5                       ! nombre de wagons
+  cradles = 7                      ! berces par wagon : une bobine par berce, de n'importe quelle taille
+  first_x = 18.0                   ! centre du premier wagon
+  pitch_x = 21.5                   ! pas entre deux wagons
   track_y = 36.0                   ! position de la voie
   wagon_height = 1.0               ! hauteur du plancher
-  wagon_length = 6.0
+  wagon_length = 20.0              ! chaque berce doit loger la plus grosse bobine
   wagon_width = 3.0
+/
+
+! Le plateau d'un camion. Les places des camions sont les zones de rôle "truck", plus bas.
+&truck
+  cradles = 3                      ! berces par camion
+  length = 9.0                     ! longueur du plateau
+  width = 2.6
+  height = 1.3                     ! hauteur du plateau
 /
 
 ! Les zones de rangement. Pour chacune : nom, taille prévue (1 petite, 2 moyenne, 3 grosse),
@@ -58,6 +67,7 @@
 
 ! Les autres zones. Pour chacune : rôle, nom, puis deux coins opposés x1, y1, x2, y2.
 ! Rôles : strapping (cerclage), packing (emballage), check (vérification), scrap (rebuts), truck (camion).
+! Chaque zone "truck" est une place de camion : le camion s'y gare au milieu.
 &area_list
   count = 7
   area(1) = 'strapping', 'Cerclage',     81.0,  2.0,  93.0,  9.0

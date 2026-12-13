@@ -20,6 +20,10 @@ const DEFAULT_HALL = path.join(__dirname, 'config', 'halle.nml');
 // La halle en service : la dernière version de data/halle.nml que le Fortran a acceptée.
 // Tant qu'on n'a pas rechargé, modifier data/halle.nml ne change donc rien aux calculs.
 const ACTIVE_HALL = path.join(DATA, 'halle.en-service.nml');
+// Les partenaires (fournisseurs, clients, autres sites, aciérie) : même principe que la halle.
+const PARTNERS_FILE = path.join(DATA, 'partenaires.nml');
+const DEFAULT_PARTNERS = path.join(__dirname, 'config', 'partenaires.nml');
+const ACTIVE_PARTNERS = path.join(DATA, 'partenaires.en-service.nml');
 const CONFIG_FILE = path.join(DATA, 'traitements.nml');
 const DEFAULT_CONFIG = path.join(__dirname, 'config', 'traitements.nml');
 
@@ -29,20 +33,26 @@ const OLD_CONFIG = path.join(DATA, 'config.nml');
 if (fs.existsSync(OLD_CONFIG) && !fs.existsSync(CONFIG_FILE)) fs.renameSync(OLD_CONFIG, CONFIG_FILE);
 if (!fs.existsSync(CONFIG_FILE)) fs.copyFileSync(DEFAULT_CONFIG, CONFIG_FILE);
 if (!fs.existsSync(HALL_FILE)) fs.copyFileSync(DEFAULT_HALL, HALL_FILE);
+if (!fs.existsSync(PARTNERS_FILE)) fs.copyFileSync(DEFAULT_PARTNERS, PARTNERS_FILE);
 
 // La géométrie de la halle vient du Fortran, qui la lit dans data/halle.nml : aucun nombre de la
 // halle n'est écrit ici. "layout" est remplacé quand on recharge la halle.
-const ENV = () => ({ ...process.env, FOLOSO_HALL: ACTIVE_HALL, FOLOSO_CONFIG: CONFIG_FILE });
+const ENV = () => ({ ...process.env, FOLOSO_HALL: ACTIVE_HALL, FOLOSO_CONFIG: CONFIG_FILE, FOLOSO_PARTNERS: ACTIVE_PARTNERS });
 let layout;
-let WAGONS, CRADLES, SADDLES, POSTS;
+// WAGONS compte les berces du train, TRUCKS les places de camion, BERTHS les berces de tous les camions.
+let WAGONS, CRADLES, SADDLES, POSTS, TRUCKS, BERTHS;
+// La liste des partenaires, lue par le Fortran : { kind, name, train, truck }.
+let partners = [];
 // Un wagon, un berceau (au sol), un creux (au sol + 1), un poste.
-const KINDS = ['wagon', 'cradle', 'saddle', 'post'];
+const KINDS = ['wagon', 'truck', 'cradle', 'saddle', 'post'];
 const POST_NAMES = { strapping: 'cerclage', packing: 'emballage', check: 'vérification', scrap: 'rebuts' };
 
 // Adopte une géométrie rendue par "pont layout", et y ajoute ce que le serveur en déduit.
 function adopt(raw) {
   layout = raw;
   WAGONS = layout.wagons.length; CRADLES = layout.cradles.length; SADDLES = layout.saddles.length; POSTS = layout.posts.length;
+  TRUCKS = layout.trucks.length; BERTHS = layout.truckBerths.length;
+  layout.partners = partners;
   // Les zones où un humain peut entrer : les zones de rangement, et les autres zones sauf les places de camion.
   // Chacune a un nom et un rectangle en mètres. La page les reçoit avec la géométrie.
   layout.closable = layout.zones.map((zone) => ({
@@ -85,6 +95,15 @@ try {
     process.exit(1);
   }
   fs.copyFileSync(HALL_FILE, ACTIVE_HALL);
+  const list = JSON.parse(execFileSync(EXE, ['partners'], { encoding: 'utf8', env: { ...ENV(), FOLOSO_PARTNERS: PARTNERS_FILE } }));
+  if (list.ok === false) {
+    console.error('Le fichier ' + PARTNERS_FILE + ' est refuse par le Fortran :');
+    console.error('  ' + list.reason);
+    console.error('Corrige ce fichier, ou supprime-le pour repartir de la liste par defaut.');
+    process.exit(1);
+  }
+  fs.copyFileSync(PARTNERS_FILE, ACTIVE_PARTNERS);
+  partners = list.partners;
   adopt(raw);
 } catch (error) {
   console.error('Le programme Fortran est introuvable ou ne repond pas : ' + EXE);
@@ -101,6 +120,13 @@ const emptyState = () => ({
   cradles: Array(CRADLES).fill(0),
   saddles: Array(SADDLES).fill(0),
   posts: Array(POSTS).fill(0),
+  // Par place de camion : null, ou le nom du partenaire du camion qui s'y trouve.
+  trucks: Array(TRUCKS).fill(null),
+  truckBerths: Array(BERTHS).fill(0),     // la bobine de chaque berce de camion
+  trainFrom: null,      // d'où vient le train qui est sur la voie : un fournisseur, 'plusieurs fournisseurs', ou null s'il est arrivé vide
+  trainDest: null,      // les destinataires que ce train accepte : null pour tous, sinon la liste de leurs noms
+  origin: {},           // d'où vient chaque bobine : le nom de son fournisseur
+  dest: {},             // où va chaque bobine : le nom de son destinataire
   crane: { x: layout.home[0], y: layout.home[1] },
   sizes: {},            // taille de chaque bobine : 1 petite, 2 moyenne, 3 grosse
   status: {},           // état de chaque bobine : absent ou 0 brute, 1 cerclée, 2 emballée
@@ -134,6 +160,7 @@ function fitState() {
   if (!Array.isArray(state.cradles) || state.cradles.length !== CRADLES
     || !Array.isArray(state.saddles) || state.saddles.length !== SADDLES
     || !Array.isArray(state.wagons) || state.wagons.length !== WAGONS
+    || (Array.isArray(state.truckBerths) && state.truckBerths.length !== BERTHS)
     || (Array.isArray(state.posts) && state.posts.length > POSTS)) {
     state = emptyState();
     history = [];
@@ -143,6 +170,13 @@ function fitState() {
   const padded = (list, filler) => (Array.isArray(list) && list.length <= POSTS ? list.concat(Array(POSTS - list.length).fill(filler)) : Array(POSTS).fill(filler));
   state.posts = padded(state.posts, 0);
   state.treatments = padded(state.treatments, null);
+  // Un état d'avant les camions et les partenaires reste lisible : pas de camion, pas de destination.
+  if (!Array.isArray(state.trucks) || state.trucks.length !== TRUCKS) state.trucks = Array(TRUCKS).fill(null);
+  if (!Array.isArray(state.truckBerths)) state.truckBerths = Array(BERTHS).fill(0);
+  if (!state.origin) state.origin = {};
+  if (!state.dest) state.dest = {};
+  if (state.trainFrom === undefined) state.trainFrom = null;
+  if (!Array.isArray(state.trainDest)) state.trainDest = null;
   // Un humain dans une zone qui n'existe plus, un pont hors de la halle : on les ramène.
   if (state.human === undefined || (state.human && !layout.closable[state.human.zone])) state.human = null;
     if (!state.crane || state.crane.x > layout.length || state.crane.y > layout.width) state.crane = { x: layout.home[0], y: layout.home[1] };
@@ -164,6 +198,10 @@ const statusOf = (coil) => state.status[coil] || 0;
 const flagOf = (coil) => ({ blocked: 1, scrap: 2 }[state.flags[coil]] || 0);
 const code = (coil) => (coil ? coil * 1000 + flagOf(coil) * 100 + statusOf(coil) * 10 + sizeOf(coil) : 0);
 let busy = false;
+// Le rang d'un partenaire dans la liste, celui que le Fortran connaît. 0 : aucun, ou nom inconnu.
+const rankOf = (name) => partners.findIndex((partner) => partner.name === name) + 1;
+// Toutes les bobines présentes : sur le train, en halle, sur les camions.
+const present = () => (state.train ? state.wagons : []).concat(state.cradles, state.saddles, state.posts, state.truckBerths).filter((coil) => coil !== 0);
 
 function save() {
   fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 1));
@@ -188,6 +226,22 @@ function writeFortranState() {
   // L'horloge, puis l'heure de fin du traitement de chaque poste (0 = aucun).
   lines.push(state.clock.toFixed(3));
   lines.push(state.treatments.map((t) => (t ? t.end.toFixed(3) : '0')).join(' '));
+  // Les camions : par place, le rang du partenaire (0 = pas de camion), puis la bobine de chaque berce.
+  if (TRUCKS > 0) {
+    lines.push(state.trucks.map((name) => rankOf(name)).join(' '));
+    lines.push(state.truckBerths.map(code).join(' '));
+  }
+  // Les destinations des bobines présentes : leur nombre, puis "bobine rang" pour chacune.
+  const known = present().filter((coil) => rankOf(state.dest[coil]) > 0);
+  lines.push(String(known.length));
+  for (const coil of known) lines.push(`${coil} ${rankOf(state.dest[coil])}`);
+  // Les destinataires du train : -1 s'il les prend tous, sinon leur nombre, puis leurs rangs.
+  if (state.trainDest === null) lines.push('-1');
+  else {
+    const ranks = state.trainDest.map(rankOf).filter((rank) => rank > 0);
+    lines.push(String(ranks.length));
+    if (ranks.length > 0) lines.push(ranks.join(' '));
+  }
   fs.writeFileSync(FORTRAN_FILE, lines.join('\n') + '\n');
 }
 
@@ -204,11 +258,13 @@ function fortran(args, configFile = CONFIG_FILE, hallFile = ACTIVE_HALL) {
 }
 
 // Le tableau de l'état qui correspond à une sorte de place.
-const placesOf = (kind) => ({ wagon: state.wagons, cradle: state.cradles, saddle: state.saddles, post: state.posts }[kind]);
+const placesOf = (kind) => ({ wagon: state.wagons, truck: state.truckBerths, cradle: state.cradles, saddle: state.saddles, post: state.posts }[kind]);
 
 // Le nom d'une place pour l'historique : "zone G1, rangée 2, berceau 7" ou "zone G1, rangée 2, creux 7-8".
 function placeName(kind, index) {
-  if (kind === 'wagon') return `wagon ${index}`;
+  // Une berce : "wagon 2, berce 5" ou "camion C01, berce 2".
+  if (kind === 'wagon') return `wagon ${layout.wagons[index - 1][2]}, berce ${((index - 1) % layout.wagonCradles) + 1}`;
+  if (kind === 'truck') return `camion ${layout.trucks[layout.truckBerths[index - 1][2] - 1].name}, berce ${((index - 1) % layout.truckCradles) + 1}`;
   if (kind === 'post') {
     // Le rang du poste parmi ceux de sa sorte : "cerclage, poste 2".
     const sort = layout.posts[index - 1][2];
@@ -250,6 +306,7 @@ function apply(moves, operation) {
       coil: move.coil,
       size: SIZE_NAMES[sizeOf(move.coil)],
       status: STATUS_NAMES[move.status],
+      dest: state.dest[move.coil] || '',
       from: placeName(move.fromKind, move.from),
       to: placeName(move.toKind, move.to),
       seconds: Math.round(move.time),
@@ -257,7 +314,7 @@ function apply(moves, operation) {
   }
 }
 
-const LABELS = { unload: 'Déchargement', load: 'Chargement', prepare: 'Préparation', move: 'Manuel', park: 'Garage' };
+const LABELS = { unload: 'Déchargement', load: 'Chargement', truck: 'Chargement camion', prepare: 'Préparation', move: 'Manuel', park: 'Garage' };
 
 // Un humain entre dans une zone. Elle est fermée au pont tant qu'il y est.
 // Il vérifie toutes les bobines qui s'y trouvent.
@@ -293,7 +350,8 @@ function humanLeaves() {
 // Ce qu'on répond quand le Fortran ne trouve aucun mouvement à faire.
 const NOTHING = {
   unload: 'Aucune place en halle pour ces bobines.',
-  load: 'Aucune bobine emballée à charger. Utilise "Préparer" d\'abord.',
+  load: 'Aucune bobine emballée à charger pour les destinataires de ce train. Utilise "Préparer" d\'abord.',
+  truck: 'Aucune bobine à charger pour ce camion.',
   prepare: 'Aucune bobine brute à préparer, ou aucun poste libre.',
   park: 'Le pont est déjà à son garage.',
 };
@@ -481,6 +539,129 @@ async function saveConfig(url) {
   return verdict;
 }
 
+// --- Le train et les camions --------------------------------------------------
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+
+// Les bobines qui quittent la halle : on oublie ce qu'on savait d'elles.
+function forget(coils) {
+  for (const coil of coils) {
+    for (const table of [state.sizes, state.status, state.verified, state.flags, state.cases, state.origin, state.dest]) delete table[coil];
+  }
+}
+
+// Un train arrive sur une voie libre. "full" : plein de bobines neuves, sinon vide.
+// "rank" est le rang du fournisseur dans la liste ; 0 : plusieurs fournisseurs, tirés au sort bobine par bobine.
+// Chaque bobine reçoit sa taille et son destinataire, tirés au sort.
+function trainArrives(full, rank) {
+  if (state.train) return { ok: false, reason: 'Il y a déjà un train sur la voie. Fais-le partir d\'abord.', state };
+  const suppliers = partners.filter((partner) => partner.kind === 'supplier');
+  const receivers = partners.filter((partner) => partner.kind === 'client' || partner.kind === 'site');
+  if (full && rank > 0 && (!partners[rank - 1] || partners[rank - 1].kind !== 'supplier')) return { ok: false, reason: 'Ce partenaire n\'est pas un fournisseur.', state };
+  if (full && suppliers.length === 0) return { ok: false, reason: 'Aucun fournisseur dans la liste des partenaires.', state };
+  state.train = true;
+  state.trainDest = null;
+  state.trainFrom = !full ? null : rank > 0 ? partners[rank - 1].name : 'plusieurs fournisseurs';
+  state.wagons = state.wagons.map(() => {
+    if (!full) return 0;
+    const coil = state.nextCoil++;
+    state.sizes[coil] = 1 + Math.floor(Math.random() * 3);
+    state.origin[coil] = rank > 0 ? partners[rank - 1].name : pick(suppliers).name;
+    if (receivers.length > 0) state.dest[coil] = pick(receivers).name;
+    return coil;
+  });
+  history.push({ date: new Date().toISOString(), clock: state.clock, operation: 'Arrivée', coil: '', from: state.trainFrom || '', to: full ? `train de ${state.wagons.length} bobines` : 'train vide', seconds: 0 });
+  save();
+  return { ok: true, state };
+}
+
+// Les destinataires que le train accepte : "ranks" est une liste de rangs, ou null pour tous.
+// Seuls les clients livrés par train y ont leur place.
+function trainDestinations(ranks) {
+  if (!state.train) return { ok: false, reason: 'Aucun train sur la voie.', state };
+  if (ranks === null) state.trainDest = null;
+  else {
+    const chosen = ranks.map((rank) => partners[rank - 1]);
+    if (chosen.some((partner) => !partner || !partner.train || partner.kind === 'supplier')) return { ok: false, reason: 'Un de ces partenaires ne se livre pas par train.', state };
+    state.trainDest = chosen.map((partner) => partner.name);
+  }
+  save();
+  return { ok: true, state };
+}
+
+// Le train quitte la voie avec ce qu'il porte : plein, vide ou à moitié.
+function trainLeaves() {
+  if (!state.train) return { ok: false, reason: 'Aucun train sur la voie.', state };
+  const gone = state.wagons.filter((coil) => coil !== 0);
+  // Où part chaque bobine, pour l'historique : "Tôlerie Martin 4, Emboutissage Durand 2".
+  const count = {};
+  for (const coil of gone) count[state.dest[coil] || 'sans destinataire'] = (count[state.dest[coil] || 'sans destinataire'] || 0) + 1;
+  const detail = Object.entries(count).map(([name, n]) => `${name} ${n}`).join(', ');
+  history.push({ date: new Date().toISOString(), clock: state.clock, operation: 'Départ', coil: '', from: 'train', to: gone.length > 0 ? `${gone.length} bobines : ${detail}` : 'à vide', seconds: 0 });
+  forget(gone);
+  state.wagons = state.wagons.map(() => 0);
+  state.train = false;
+  state.trainFrom = null;
+  state.trainDest = null;
+  save();
+  return { ok: true, state, gone: gone.length };
+}
+
+// Les berces de la place de camion numéro "spot" : leurs rangs dans state.truckBerths.
+const berthsOf = (spot) => layout.truckBerths.map((berth, n) => [berth[2], n]).filter(([owner]) => owner === spot).map(([, n]) => n);
+
+// Un camion arrive sur une place libre, pour un partenaire qui se sert par camion.
+function truckArrives(spot, rank) {
+  if (!Number.isInteger(spot) || spot < 1 || spot > TRUCKS) return { ok: false, reason: 'Cette place de camion n\'existe pas.' };
+  if (state.trucks[spot - 1]) return { ok: false, reason: `Il y a déjà un camion sur la place ${layout.trucks[spot - 1].name}.`, state };
+  const partner = partners[rank - 1];
+  if (!partner || !partner.truck || partner.kind === 'supplier') return { ok: false, reason: 'Ce partenaire ne se sert pas par camion.', state };
+  state.trucks[spot - 1] = partner.name;
+  history.push({ date: new Date().toISOString(), clock: state.clock, operation: 'Arrivée', coil: '', from: partner.name, to: `camion vide, place ${layout.trucks[spot - 1].name}`, seconds: 0 });
+  save();
+  return { ok: true, state };
+}
+
+// Le camion repart avec ce qu'il porte.
+function truckLeaves(spot) {
+  if (!Number.isInteger(spot) || spot < 1 || spot > TRUCKS) return { ok: false, reason: 'Cette place de camion n\'existe pas.' };
+  const name = state.trucks[spot - 1];
+  if (!name) return { ok: false, reason: 'Aucun camion sur cette place.', state };
+  const gone = berthsOf(spot).map((n) => state.truckBerths[n]).filter((coil) => coil !== 0);
+  history.push({ date: new Date().toISOString(), clock: state.clock, operation: 'Départ', coil: '', from: `camion, place ${layout.trucks[spot - 1].name}`, to: `${name} : ${gone.length} bobines`, seconds: 0 });
+  forget(gone);
+  for (const n of berthsOf(spot)) state.truckBerths[n] = 0;
+  state.trucks[spot - 1] = null;
+  save();
+  return { ok: true, state, gone: gone.length };
+}
+
+// --- Les partenaires ----------------------------------------------------------
+// Recharge la liste depuis data/partenaires.nml. Le Fortran la contrôle ; s'il la refuse, la liste en service reste.
+async function reloadPartners() {
+  const options = { encoding: 'utf8', env: { ...ENV(), FOLOSO_PARTNERS: PARTNERS_FILE } };
+  const list = await new Promise((resolve) => execFile(EXE, ['partners'], options, (error, stdout) => {
+    try { resolve(JSON.parse(stdout)); } catch { resolve({ ok: false, reason: 'Le programme Fortran ne repond pas.' }); }
+  }));
+  if (list.ok === false) return list;
+  fs.copyFileSync(PARTNERS_FILE, ACTIVE_PARTNERS);
+  partners = list.partners;
+  layout.partners = partners;
+  // Un camion dont le partenaire a disparu de la liste repart à vide.
+  state.trucks.forEach((name, n) => { if (name && rankOf(name) === 0) { for (const b of berthsOf(n + 1)) state.truckBerths[b] = 0; state.trucks[n] = null; } });
+  save();
+  return { ok: true };
+}
+
+const partnersSummary = (extra = {}) => ({
+  ok: true,
+  file: path.relative(__dirname, PARTNERS_FILE),
+  text: fs.readFileSync(PARTNERS_FILE, 'utf8'),
+  isDefault: fs.readFileSync(PARTNERS_FILE, 'utf8') === fs.readFileSync(DEFAULT_PARTNERS, 'utf8'),
+  pending: fs.readFileSync(PARTNERS_FILE, 'utf8') !== fs.readFileSync(ACTIVE_PARTNERS, 'utf8'),
+  partners,
+  ...extra,
+});
+
 // --- La halle ---------------------------------------------------------------
 // Recharge la halle depuis data/halle.nml. Le Fortran la lit et la contrôle ;
 // s'il la refuse, la halle en cours reste en place.
@@ -506,6 +687,7 @@ function hallSummary(extra = {}) {
     length: layout.length, width: layout.width, top: layout.top,
     zones: layout.zones, areas: layout.areas,
     cradles: CRADLES, saddles: SADDLES, posts: POSTS, wagons: WAGONS, doors: layout.doors.length,
+    trucks: TRUCKS, wagonCradles: layout.wagonCradles, truckCradles: layout.truckCradles,
     stored: state.cradles.concat(state.saddles, state.posts).filter((coil) => coil !== 0).length,
     ...extra,
   };
@@ -531,6 +713,7 @@ const server = http.createServer(async (request, response) => {
     return;
   }
   if (route === '/api/hall') { send(response, 200, hallSummary()); return; }
+  if (route === '/api/partners') { send(response, 200, partnersSummary()); return; }
   // Les réglages : lire (le Fortran relit le fichier), enregistrer, revenir aux valeurs par défaut.
   if (route === '/api/config') { send(response, 200, await fortran(['config'])); return; }
   if (route === '/api/config/save') { send(response, 200, await saveConfig(url)); return; }
@@ -574,21 +757,39 @@ const server = http.createServer(async (request, response) => {
 
   // Les routes qui changent l'état : une seule à la fois.
   const guarded = ['/api/train', '/api/unload', '/api/load', '/api/prepare', '/api/park', '/api/move', '/api/reset', '/api/human/enter', '/api/human/leave',
-    '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge', '/api/hall/reload', '/api/hall/default'];
+    '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge', '/api/hall/reload', '/api/hall/default',
+    '/api/train/empty', '/api/train/leave', '/api/train/dest', '/api/truck/arrive', '/api/truck/load', '/api/truck/leave', '/api/partners/reload', '/api/partners/default'];
   if (guarded.includes(route)) {
     if (busy) { send(response, 409, { ok: false, reason: 'Un calcul est deja en cours.' }); return; }
     busy = true;
     try {
       if (route === '/api/train') {
-        // Un train plein arrive : dix bobines neuves. Le train précédent est parti.
-        state.train = true;
-        state.wagons = state.wagons.map(() => {
-          const coil = state.nextCoil++;
-          state.sizes[coil] = 1 + Math.floor(Math.random() * 3);
-          return coil;
-        });
-        save();
-        send(response, 200, { ok: true, state });
+        // "supplier" : le rang du fournisseur dans la liste. Sans lui, ou à 0 : plusieurs fournisseurs.
+        send(response, 200, trainArrives(true, Number(url.searchParams.get('supplier')) || 0));
+      } else if (route === '/api/train/empty') {
+        send(response, 200, trainArrives(false, 0));
+      } else if (route === '/api/train/leave') {
+        send(response, 200, trainLeaves());
+      } else if (route === '/api/train/dest') {
+        // "list" : les rangs des destinataires acceptés, séparés par des virgules. "all" : tous.
+        const list = url.searchParams.get('list');
+        const ranks = list === 'all' ? null : (list || '').split(',').filter((word) => word !== '').map(Number);
+        if (ranks !== null && ranks.some((rank) => !Number.isInteger(rank))) send(response, 400, { ok: false, reason: 'Liste illisible.' });
+        else send(response, 200, trainDestinations(ranks));
+      } else if (route === '/api/truck/arrive') {
+        send(response, 200, truckArrives(Number(url.searchParams.get('spot')), Number(url.searchParams.get('partner'))));
+      } else if (route === '/api/truck/leave') {
+        send(response, 200, truckLeaves(Number(url.searchParams.get('spot'))));
+      } else if (route === '/api/truck/load') {
+        const spot = Number(url.searchParams.get('spot'));
+        if (!Number.isInteger(spot) || spot < 1 || spot > TRUCKS) send(response, 400, { ok: false, reason: 'Cette place de camion n\'existe pas.' });
+        else send(response, 200, await operation('truck', [String(spot)]));
+      } else if (route === '/api/partners/reload' || route === '/api/partners/default') {
+        const before = fs.readFileSync(PARTNERS_FILE, 'utf8');
+        if (route === '/api/partners/default') fs.copyFileSync(DEFAULT_PARTNERS, PARTNERS_FILE);
+        const result = await reloadPartners();
+        if (!result.ok && route === '/api/partners/default') fs.writeFileSync(PARTNERS_FILE, before);
+        send(response, 200, result.ok ? partnersSummary() : result);
       } else if (route === '/api/reset') {
         state = emptyState();
         history = [];
@@ -635,9 +836,10 @@ const server = http.createServer(async (request, response) => {
         if (!state.train || state.wagons.every((coil) => coil === 0)) send(response, 200, { ok: false, reason: 'Aucun train plein sur la voie.' });
         else send(response, 200, await operation('unload'));
       } else {
-        // Charger : s'il n'y a pas de wagon vide sur la voie, un train vide arrive.
-        if (!state.train || state.wagons.every((coil) => coil !== 0)) { state.train = true; state.wagons = state.wagons.map(() => 0); }
-        if (state.cradles.concat(state.posts).every((coil) => coil === 0)) { save(); send(response, 200, { ok: false, reason: 'La halle est vide.', state }); }
+        // Charger le train : il faut un train sur la voie, et une berce libre.
+        if (!state.train) send(response, 200, { ok: false, reason: 'Aucun train sur la voie. Fais arriver un train vide.', state });
+        else if (state.wagons.every((coil) => coil !== 0)) send(response, 200, { ok: false, reason: 'Le train est plein.', state });
+        else if (state.trainDest !== null && state.trainDest.length === 0) send(response, 200, { ok: false, reason: 'Ce train n\'accepte aucun destinataire : coches-en au moins un.', state });
         else send(response, 200, await operation('load'));
       }
     } finally {

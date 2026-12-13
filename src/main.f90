@@ -18,7 +18,8 @@ program pont
   use site, only: load_site, hall_length, hall_width, hall_top, cell_step, empty_margin, speed => crane_speed
   use hall, only: hall_t
   use stock, only: stock_t
-  use planner, only: plan_unload, plan_load, plan_prepare, plan_move, plan_single, plan_park, print_layout
+  use planner, only: plan_unload, plan_load, plan_truck, plan_prepare, plan_move, plan_single, plan_park, print_layout
+  use partners, only: load_partners, print_partners
   use json, only: print_error
   use config, only: load_config, print_config
   implicit none
@@ -28,7 +29,8 @@ program pont
   character(32)  :: mode
   character(512) :: file
   character(16)  :: from_kind, to_kind
-  integer  :: from, to
+  integer  :: from, to, spot, status
+  character(64) :: word
   real(dp) :: values(4), duration
   logical  :: ok
   character(:), allocatable :: trouble
@@ -59,9 +61,20 @@ program pont
     stop
   end if
 
+  ! Les partenaires : d'où viennent les bobines, où elles partent.
+  call load_partners(trouble)
+  if (len(trouble) > 0) then
+    call print_error(trouble)
+    stop
+  end if
+  if (trim(mode) == 'partners') then
+    call print_partners()
+    stop
+  end if
+
   if (command_argument_count() < 2) then
-    call print_error('Usage : pont layout | config | unload <etat> | prepare <etat> | load <etat> ' &
-      //'| move <etat> ... | path <etat> ...')
+    call print_error('Usage : pont layout | config | partners | unload <etat> | prepare <etat> | load <etat> ' &
+      //'| truck <etat> n | move <etat> ... | path <etat> ...')
     stop
   end if
   call get_command_argument(2, file)
@@ -76,6 +89,18 @@ program pont
     call plan_unload(h, st, speed)
   case ('load')
     call plan_load(h, st, speed)
+  case ('truck')
+    spot = 0
+    status = 1
+    if (command_argument_count() >= 3) then
+      call get_command_argument(3, word)
+      read (word, *, iostat=status) spot
+    end if
+    if (status == 0) then
+      call plan_truck(h, st, speed, spot)
+    else
+      call print_error('Il faut : truck <etat> n, ou n est le numero de la place de camion.')
+    end if
   case ('prepare')
     call plan_prepare(h, st, speed)
   case ('park')
@@ -85,7 +110,7 @@ program pont
     if (ok) then
       call plan_move(h, st, speed, trim(from_kind), from, trim(to_kind), to, duration)
     else
-      call print_error('Il faut : move <etat> <wagon|cradle|saddle|post> n <wagon|cradle|saddle|post> m [duree].')
+      call print_error('Il faut : move <etat> <place> n <place> m [duree]. Places : wagon, truck, cradle, saddle, post.')
     end if
   case ('path')
     call read_numbers(values, ok)
@@ -135,7 +160,7 @@ contains
   pure function is_kind(word) result(yes)
     character(*), intent(in) :: word
     logical :: yes
-    yes = word == 'wagon' .or. word == 'cradle' .or. word == 'saddle' .or. word == 'post'
+    yes = word == 'wagon' .or. word == 'truck' .or. word == 'cradle' .or. word == 'saddle' .or. word == 'post'
   end function is_kind
 
   subroutine read_numbers(values, ok)
