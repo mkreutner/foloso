@@ -139,6 +139,7 @@ const emptyState = () => ({
   // Le journal des traitements, du plus ancien au plus récent : { coil, kind, post, start, end }.
   // "en cours" ou "terminé" se lit en comparant "end" à l'horloge.
   log: [],
+  job: null,            // le travail du pont en cours : voir startJob
   // Le sort d'une bobine après une anomalie : absent, ou 'blocked' (en attente de décision),
   // 'scrap' (rebut), 'second' (déclassée).
   flags: {},
@@ -356,17 +357,105 @@ const NOTHING = {
   park: 'Le pont est déjà à son garage.',
 };
 
-async function operation(name, extra = []) {
-  const before = JSON.parse(JSON.stringify(state));
+// --- Le travail du pont, pas à pas ---------------------------------------------
+// Une opération (décharger, préparer, charger...) est un "travail" : le Fortran en calcule le plan,
+// le serveur en garde la liste, et n'applique qu'un mouvement à la fois, quand la page le demande.
+// Entre deux mouvements la halle peut changer (anomalie, décision, traitement prolongé) :
+// chaque mouvement est donc recalculé au moment de partir, et le plan est refait s'il ne tient plus.
+//   state.job = { name, label, extra, queue, first, moving, done, replans }
+//   queue  : les mouvements à faire, chacun { coil, fromKind, from, toKind, to }, ou { park: true }
+//   first  : le premier mouvement, déjà calculé avec le plan, tant qu'il est valable
+//   moving : le mouvement en cours d'exécution à l'écran, { coil, fromKind, from, end }
+const brief = (move) => (move.coil ? { coil: move.coil, fromKind: move.fromKind, from: move.from, toKind: move.toKind, to: move.to } : { park: true });
+const REPLANS = 20;     // un travail qu'on doit replanifier plus souvent que ça est abandonné
+
+// Le temps que met le pont, à vide, pour arriver au-dessus d'un poste : il part d'autant plus tôt.
+function travel(post) {
+  const [x, y] = layout.posts[post - 1];
+  return Math.max(Math.abs(x - state.crane.x) / layout.speed[0], Math.abs(y - state.crane.y) / layout.speed[1]);
+}
+
+// Lance un travail : calcule son plan, puis fait le premier pas.
+async function startJob(name, extra = []) {
+  if (state.job) return { ok: false, reason: 'Le pont travaille déjà. Attends la fin, ou clique "Arrêter".', state };
   writeFortranState();
-  const result = await fortran([name, FORTRAN_FILE, ...extra]);
-  if (!result.ok) return result;
-  const idle = result.moves.length === 0 || (name === 'park' && result.moves[0].time === 0);
+  const plan = await fortran([name, FORTRAN_FILE, ...extra]);
+  if (!plan.ok) return { ...plan, state };
+  const idle = plan.moves.length === 0 || (name === 'park' && plan.moves[0].time === 0);
   if (idle) return { ok: false, reason: NOTHING[name] || 'Rien à faire.', state };
-  apply(result.moves, LABELS[name]);
-  state.clock = result.clock;
+  state.job = { name, label: LABELS[name], extra, queue: plan.moves.map(brief), first: plan.moves[0], moving: null, done: 0, replans: 0 };
+  return step();
+}
+
+// Termine le travail. "reason" dit pourquoi, s'il ne s'est pas fini tout seul.
+function endJob(reason) {
+  state.job = null;
   save();
-  return { ok: true, before, moves: result.moves, state };
+  return { ok: true, done: true, reason, state };
+}
+
+// Un pas du travail : le mouvement suivant, ou une attente, ou la fin.
+async function step() {
+  const job = state.job;
+  if (!job) return { ok: true, done: true, state };
+  // Le mouvement précédent est fini : l'horloge est au moins à son heure de fin.
+  if (job.moving) { state.clock = Math.max(state.clock, job.moving.end); job.moving = null; }
+  for (;;) {
+    if (job.queue.length === 0) return endJob(job.stopped ? 'Opération arrêtée.' : '');
+    const head = job.queue[0];
+    // Une bobine encore en traitement : le pont ne part que pour arriver à la fin du traitement.
+    // D'ici là rien n'est engagé : on peut encore terminer, prolonger, ou déclarer une anomalie.
+    if (head.fromKind === 'post') {
+      const running = state.treatments[head.from - 1];
+      const leave = running && running.coil === head.coil ? running.end - travel(head.from) : 0;
+      if (leave > state.clock + 0.5) {
+        job.first = null;        // le mouvement calculé avec le plan ne vaut plus : l'heure aura changé
+        save();
+        return { ok: true, wait: true, until: leave, post: head.from, coil: head.coil, rank: job.done + 1, total: job.done + job.queue.length, state };
+      }
+    }
+    let move = job.first;
+    job.first = null;
+    if (!move) {
+      writeFortranState();
+      const args = head.park ? ['park', FORTRAN_FILE] : ['move', FORTRAN_FILE, head.fromKind, String(head.from), head.toKind, String(head.to)];
+      const result = await fortran(args);
+      // Le mouvement est-il toujours celui du plan ? Même bobine, sinon la halle a changé.
+      if (result.ok && result.moves.length > 0 && (head.park || result.moves[0].coil === head.coil)) move = result.moves[0];
+    }
+    if (!move) {
+      // Ce mouvement n'est plus possible : on refait le plan à partir de la halle telle qu'elle est.
+      job.replans += 1;
+      if (job.replans > REPLANS) return endJob('Opération abandonnée : le plan ne tient plus.');
+      writeFortranState();
+      const plan = await fortran([job.name, FORTRAN_FILE, ...job.extra]);
+      if (!plan.ok || plan.moves.length === 0) return endJob(job.done > 0 ? 'Le reste du plan n\'est plus possible : opération terminée.' : (plan.reason || NOTHING[job.name]));
+      job.queue = plan.moves.map(brief);
+      job.replanned = true;
+      continue;
+    }
+    const before = JSON.parse(JSON.stringify(state));
+    apply([move], job.label);
+    job.queue.shift();
+    job.done += 1;
+    job.moving = { coil: move.coil || 0, fromKind: move.fromKind || '', from: move.from || 0, end: move.start + move.time };
+    const replanned = Boolean(job.replanned);
+    job.replanned = false;
+    save();
+    return { ok: true, move, before, replanned, rank: job.done, total: job.done + job.queue.length, state };
+  }
+}
+
+// Arrête le travail : le mouvement en cours se termine, les suivants sont abandonnés.
+function stopJob() {
+  const job = state.job;
+  if (!job) return { ok: false, reason: 'Le pont ne travaille pas.', state };
+  job.queue = [];
+  job.first = null;
+  job.stopped = true;
+  if (!job.moving) return endJob('Opération arrêtée.');
+  save();
+  return { ok: true, state };
 }
 
 // --- Les traitements pilotés à la main ---------------------------------------
@@ -740,6 +829,7 @@ const server = http.createServer(async (request, response) => {
   }
 
   if (route === '/api/path') {
+    if (state.job) { send(response, 200, { ok: false, reason: 'Le pont travaille. Attends la fin, ou clique "Arrêter".' }); return; }
     const values = ['x1', 'y1', 'x2', 'y2'].map((name) => Number(url.searchParams.get(name)));
     if (values.some((value) => !Number.isFinite(value))) { send(response, 400, { ok: false, reason: 'Il faut x1, y1, x2, y2.' }); return; }
     writeFortranState();
@@ -755,15 +845,27 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
+  if (route === '/api/job') { send(response, 200, { ok: true, job: state.job ? { name: state.job.name, label: state.job.label, moving: Boolean(state.job.moving), left: state.job.queue.length } : null }); return; }
+
   // Les routes qui changent l'état : une seule à la fois.
   const guarded = ['/api/train', '/api/unload', '/api/load', '/api/prepare', '/api/park', '/api/move', '/api/reset', '/api/human/enter', '/api/human/leave',
     '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge', '/api/hall/reload', '/api/hall/default',
-    '/api/train/empty', '/api/train/leave', '/api/train/dest', '/api/truck/arrive', '/api/truck/load', '/api/truck/leave', '/api/partners/reload', '/api/partners/default'];
+    '/api/job/step', '/api/job/stop', '/api/train/empty', '/api/train/leave', '/api/train/dest', '/api/truck/arrive', '/api/truck/load', '/api/truck/leave', '/api/partners/reload', '/api/partners/default'];
   if (guarded.includes(route)) {
     if (busy) { send(response, 409, { ok: false, reason: 'Un calcul est deja en cours.' }); return; }
     busy = true;
     try {
-      if (route === '/api/train') {
+      // Pendant un travail du pont, seuls passent : le pas suivant, l'arrêt, le pilotage des traitements,
+      // le jugement d'une bobine, et l'humain quand le pont ne bouge pas.
+      const always = ['/api/job/step', '/api/job/stop', '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge'];
+      const still = ['/api/human/enter', '/api/human/leave'];
+      if (state.job && !always.includes(route) && !(still.includes(route) && !state.job.moving)) {
+        send(response, 200, { ok: false, reason: state.job.moving ? 'Le pont est en mouvement. Attends qu\'il s\'arrête.' : 'Le pont travaille. Attends la fin, ou clique "Arrêter".', state });
+      } else if (route === '/api/job/step') {
+        send(response, 200, await step());
+      } else if (route === '/api/job/stop') {
+        send(response, 200, stopJob());
+      } else if (route === '/api/train') {
         // "supplier" : le rang du fournisseur dans la liste. Sans lui, ou à 0 : plusieurs fournisseurs.
         send(response, 200, trainArrives(true, Number(url.searchParams.get('supplier')) || 0));
       } else if (route === '/api/train/empty') {
@@ -783,7 +885,7 @@ const server = http.createServer(async (request, response) => {
       } else if (route === '/api/truck/load') {
         const spot = Number(url.searchParams.get('spot'));
         if (!Number.isInteger(spot) || spot < 1 || spot > TRUCKS) send(response, 400, { ok: false, reason: 'Cette place de camion n\'existe pas.' });
-        else send(response, 200, await operation('truck', [String(spot)]));
+        else send(response, 200, await startJob('truck', [String(spot)]));
       } else if (route === '/api/partners/reload' || route === '/api/partners/default') {
         const before = fs.readFileSync(PARTNERS_FILE, 'utf8');
         if (route === '/api/partners/default') fs.copyFileSync(DEFAULT_PARTNERS, PARTNERS_FILE);
@@ -802,7 +904,7 @@ const server = http.createServer(async (request, response) => {
         if (!KINDS.includes(fromKind) || !KINDS.includes(toKind) || !Number.isInteger(from) || !Number.isInteger(to)) {
           send(response, 400, { ok: false, reason: 'Demande incomplete.' });
         } else {
-          send(response, 200, await operation('move', [fromKind, String(from), toKind, String(to)]));
+          send(response, 200, await startJob('move', [fromKind, String(from), toKind, String(to)]));
         }
       } else if (route === '/api/treatment/finish') {
         send(response, 200, adjustTreatment(Number(url.searchParams.get('post')), null));
@@ -829,18 +931,18 @@ const server = http.createServer(async (request, response) => {
         // Le pont est-il déjà à son garage ? À une case près, car le crochet se tient au centre d'une case.
         const [gx, gy] = layout.parking;
         if (Math.hypot(state.crane.x - gx, state.crane.y - gy) < 0.6) send(response, 200, { ok: false, reason: NOTHING.park, state });
-        else send(response, 200, await operation('park'));
+        else send(response, 200, await startJob('park'));
       } else if (route === '/api/prepare') {
-        send(response, 200, await operation('prepare'));
+        send(response, 200, await startJob('prepare'));
       } else if (route === '/api/unload') {
         if (!state.train || state.wagons.every((coil) => coil === 0)) send(response, 200, { ok: false, reason: 'Aucun train plein sur la voie.' });
-        else send(response, 200, await operation('unload'));
+        else send(response, 200, await startJob('unload'));
       } else {
         // Charger le train : il faut un train sur la voie, et une berce libre.
         if (!state.train) send(response, 200, { ok: false, reason: 'Aucun train sur la voie. Fais arriver un train vide.', state });
         else if (state.wagons.every((coil) => coil !== 0)) send(response, 200, { ok: false, reason: 'Le train est plein.', state });
         else if (state.trainDest !== null && state.trainDest.length === 0) send(response, 200, { ok: false, reason: 'Ce train n\'accepte aucun destinataire : coches-en au moins un.', state });
-        else send(response, 200, await operation('load'));
+        else send(response, 200, await startJob('load'));
       }
     } finally {
       busy = false;

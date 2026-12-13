@@ -40,6 +40,12 @@
   .ligne { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
   .ligne select { flex: 1; min-width: 0; }
   #consigne { min-height: 2.4em; }
+  /* Une hauteur fixe, pour que les cartes du dessous ne sautent pas quand le texte change. */
+  #infos { min-height: 9.5em; }
+  /* La bulle d'informations, près de la souris quand "afficher au survol" est coché. */
+  #bulle { position: fixed; z-index: 10; display: none; max-width: 340px; padding: 8px 10px; background: #262626; color: #e8e8e8;
+           border: 1px solid #f0a000; box-shadow: 0 2px 10px rgba(0,0,0,0.6); pointer-events: none; }
+  #bulle .titre { font-weight: bold; color: #fff; margin-bottom: 2px; }
   #destinataires label { display: block; padding: 2px 0; cursor: pointer; }
   #destinataires input { padding: 0; margin-right: 6px; }
   select.lignes { padding: 2px 4px; font-size: 12px; text-transform: none; letter-spacing: 0; }
@@ -63,6 +69,7 @@
   <a href="/" class="ici">Halle</a>
   <a href="/parametres">Paramètres</a>
 </div>
+<div id="bulle"></div>
 <div class="scene">
 <div class="gauche">
 <p id="consigne">Chargement...</p>
@@ -81,6 +88,10 @@
 <canvas id="profil" width="1200" height="110"></canvas>
 </div>
 <div class="cote">
+  <div class="encart">
+    <h3>Informations - <label style="cursor:pointer"><input type="checkbox" id="ausurvol" style="padding:0;margin-right:4px;vertical-align:middle">afficher au survol</label></h3>
+    <div id="infos">Passe la souris sur la halle : bobine, poste, zone, wagon, camion, porte, pont.</div>
+  </div>
   <div class="encart">
     <h3>Train et bobines</h3>
     <div class="ligne"><label for="fournisseur">Fournisseur</label><select id="fournisseur"><option value="0">plusieurs fournisseurs</option></select></div>
@@ -112,6 +123,7 @@
     <h3>Pont</h3>
     <div class="boutons">
       <button class="action" id="garer">Ranger le pont</button>
+      <button id="arreter">Arrêter</button>
     </div>
   </div>
   <div class="encart">
@@ -131,10 +143,6 @@
       <label>Vitesse <select id="vitesse"><option value="5">x 5</option><option value="10">x 10</option><option value="20" selected>x 20</option><option value="60">x 60</option></select></label>
       <button id="pause">Pause</button>
     </div>
-  </div>
-  <div class="encart">
-    <h3>Informations</h3>
-    <div id="infos">Passe la souris sur la halle : bobine, poste, zone, wagon, camion, porte, pont.</div>
   </div>
   <div class="encart" id="choix">
     <h3 id="choixtitre">Choix</h3>
@@ -163,7 +171,7 @@ Un trait noir : bobine cerclée. Un cadre brun : bobine emballée, prête à par
 Un point vert : bobine vérifiée par un humain. Une zone hachurée en rouge est fermée : le pont n'y entre pas.
 Sur un poste, une barre montre l'avancement du traitement : la bobine ne change d'état qu'à la fin.
 L'horloge tourne à la vitesse choisie, même quand le pont ne fait rien. Le carré "Garage" est la place de repos du pont.
-Dans le suivi, chaque traitement en cours peut être terminé, prolongé ou mis en anomalie. Un cadre rouge : bobine en anomalie, qui attend la décision d'un humain. Une croix noire : rebut. Un "2" : déclassée, second choix.
+Dans le suivi, chaque traitement en cours peut être terminé, prolongé ou mis en anomalie, même pendant que le pont travaille : il avance un mouvement à la fois, et refait son plan si la halle a changé. "Arrêter" interrompt l'opération après le mouvement en cours. Un cadre rouge : bobine en anomalie, qui attend la décision d'un humain. Une croix noire : rebut. Un "2" : déclassée, second choix.
 Quand un humain est dans une zone, un clic sur une de ses bobines permet de la juger, et de revoir une décision déjà prise.
 La zone des rebuts ne reçoit que des bobines au rebut : "Préparer" les y porte.</p>
 <h2>Historique - afficher <select id="ligneshistorique" class="lignes"><option value="0">TOUT</option><option>5</option><option selected>10</option><option>25</option><option>50</option><option>100</option></select> lignes</h2>
@@ -553,6 +561,7 @@ function battre(maintenant) {
     if (!arretee) heure += ecoule * VITESSE();
     if (maintenant - dernierDessin > 200) { dernierDessin = maintenant; dessinerPlan(null); compteurs(); }
     if (!arretee && maintenant - dernierRapport > 1000) { dernierRapport = maintenant; synchroniser(); }
+    if (attenteJob && heure >= attenteJob.until) { attenteJob = null; avancer(); }
   }
   requestAnimationFrame(battre);
 }
@@ -566,12 +575,13 @@ function suivi() {
   const zoneDuPoste = (poste) => { const [x, y] = plan0.posts[poste - 1]; return plan0.closable.findIndex((z) => x >= z.x1 && x <= z.x2 && y >= z.y1 && y <= z.y2); };
   const nomZone = (poste) => (plan0.closable[zoneDuPoste(poste)] || { name: 'du poste' }).name;
   const humainLa = (poste) => Boolean(etat.human) && etat.human.zone === zoneDuPoste(poste);
-  const bouton = (agir, t, libelle, actif = true) => `<button data-agir="${agir}" data-poste="${t.post}" data-bobine="${t.coil}"${actif && !occupe ? '' : ' disabled'}>${libelle}</button>`;
+  const bouton = (agir, t, libelle, actif = true) => `<button data-agir="${agir}" data-poste="${t.post}" data-bobine="${t.coil}"${actif && !appel ? '' : ' disabled'}>${libelle}</button>`;
   // La limite ne coupe que les traitements terminés : un traitement en cours ou une anomalie
   // en attente de décision reste toujours affiché, et ne compte pas dans la limite.
   const limite = Number(el('lignessuivi').value) || Infinity;
   let finis = 0;
-  const lignes = (etat.log || []).slice().reverse().filter((t) => {
+  // Une ligne dont le début est dans le futur : la bobine est encore sous le crochet, on n'en parle pas.
+  const lignes = (etat.log || []).slice().reverse().filter((t) => t.start <= heure + 0.001 || t.anomaly).filter((t) => {
     const vivant = t.anomaly ? !t.decision : heure < t.end;
     return vivant || ++finis <= limite;
   }).map((t) => {
@@ -610,7 +620,7 @@ function surveiller() {
     const dossier = (etat.cases || {})[lieu.numero];
     if (!dossier || surVehicule(lieu)) continue;
     const sort = dossier.decision ? NOMS_SORTS[dossier.decision] : 'en attente de décision';
-    const actif = humainPres(lieu) && !occupe;
+    const actif = humainPres(lieu) && !appel;
     lignes.push(`<div class="${dossier.decision ? '' : 'alerte'}">bob. ${lieu.numero} - ${libelle(plan0.anomalyTypes, dossier.anomaly)} - ${sort}<div>${nomDe(lieu)}</div>`
       + `<div><button data-bobine="${lieu.numero}"${actif ? '' : ' disabled'}>${dossier.decision ? 'Revoir' : 'Décider'}</button></div></div>`);
   }
@@ -628,17 +638,32 @@ function juger(bobine) {
 }
 
 // Une commande sur un traitement : on rapporte l'heure, on demande au serveur, on se recale.
+// Elle passe aussi pendant que le pont travaille : "appel" n'empêche que deux demandes à la fois.
+let appel = false;
 async function commander(route, dit) {
-  if (occupe) return;
-  occuper(true);
-  await synchroniser();
-  const reponse = await lire(route);
-  if (reponse.state) { etat = reponse.state; heure = Math.max(heure, etat.clock); }
-  occuper(false);
-  dessinerPlan(null);
-  compteurs();
-  await historique();
-  texte('consigne', reponse.ok ? dit : reponse.reason);
+  if (appel) return;
+  appel = true;
+  try {
+    await synchroniser();
+    const reponse = await lire(route);
+    if (reponse.state) recaler(reponse.state);
+    if (!courant) dessinerPlan(null);
+    compteurs();
+    await historique();
+    texte('consigne', reponse.ok ? dit : reponse.reason);
+  } finally { appel = false; }
+  // Le pont attendait peut-être ce traitement : il regarde s'il peut repartir.
+  if (travail && !courant) avancer();
+}
+
+// Prend l'état du serveur. Si un mouvement est en cours à l'écran, le serveur l'a déjà appliqué :
+// on remet donc la bobine là où l'image en est, sur sa place de départ ou sous le crochet.
+function recaler(serveur) {
+  etat = copie(serveur);
+  if (!courant) { heure = Math.max(heure, etat.clock); return; }
+  if (!courant.coil) return;
+  placesDe(courant.toKind)[courant.to - 1] = 0;
+  if (!courant.pris) { placesDe(courant.fromKind)[courant.from - 1] = courant.coil; etat.status[courant.coil] = courant.before; }
 }
 
 // Le panneau de choix : la liste des anomalies, ou celle des décisions.
@@ -806,6 +831,8 @@ function informer() {
   if (!survol) return;
   const [titre, ...lignes] = decrire(survol.x, survol.y);
   el('infos').innerHTML = `<div class="titre">${titre}</div>` + lignes.map((l) => `<div>${l}</div>`).join('');
+  // La bulle montre la même chose, près de la souris.
+  el('bulle').innerHTML = el('infos').innerHTML;
 }
 
 // --- L'humain -------------------------------------------------------------
@@ -1081,9 +1108,11 @@ function poser(m) {
 
 function suivant(maintenant) {
   courant = file.shift() || null;
-  if (!courant) { fin(); return; }
+  // Plus rien à l'écran : si le pont a un travail en cours, on demande le pas suivant au serveur.
+  if (!courant) { if (travail) avancer(); else fin(); return; }
   rang += 1;
   debut = maintenant;
+  courant.t = 0;
   courant.pris = false;
   texte('mouvement', courant.coil ? `${rang} / ${nombre}, bobine ${courant.coil}` : 'à vide');
   requestAnimationFrame(image);
@@ -1091,7 +1120,11 @@ function suivant(maintenant) {
 
 function image(maintenant) {
   if (!courant) return;
-  const t = Math.min(courant.time, (maintenant - debut) / 1000 * Number(el('vitesse').value));
+  // Le temps simulé avance à la vitesse choisie. Il s'arrête en pause, et tant qu'un choix est ouvert.
+  const fige = pause || Boolean(proposer.auChoix);
+  if (!fige) courant.t = Math.min(courant.time, courant.t + Math.min(0.25, (maintenant - debut) / 1000) * VITESSE());
+  debut = maintenant;
+  const t = courant.t;
   if (!courant.pris && t >= courant.pickTime) { prendre(courant); courant.pris = true; }
   const crochet = positionA(t);
   heure = courant.start + t;
@@ -1108,16 +1141,59 @@ function image(maintenant) {
   suivant(maintenant);
 }
 
-async function fin() {
+// Le travail du pont, pas à pas. "travail" : une opération est en cours côté serveur.
+// "attenteJob" : le pont attend la fin d'un traitement avant de repartir, { until, coil, post }.
+let travail = false, attenteJob = null;
+
+// Demande au serveur le pas suivant du travail.
+async function avancer() {
+  if (appel) return;
+  appel = true;
+  let reponse;
+  try { await synchroniser(); reponse = await lire('/api/job/step'); } finally { appel = false; }
+  suite(reponse);
+}
+
+// Ce que le serveur répond à un pas : un mouvement à jouer, une attente, ou la fin.
+function suite(reponse) {
+  if (!reponse.ok) { travail = false; attenteJob = null; fin(reponse.reason); return; }
+  if (reponse.move) {
+    travail = true; attenteJob = null;
+    etat = copie(reponse.before);
+    heure = Math.max(etat.clock, reponse.move.start);
+    file = [reponse.move];
+    rang = reponse.rank - 1; nombre = reponse.total;
+    texte('consigne', (reponse.replanned ? 'La halle a changé : le plan est refait. ' : '') + `Le pont travaille : mouvement ${reponse.rank} sur ${reponse.total}.`);
+    occuper(true);
+    historique();
+    suivant(performance.now());
+  } else if (reponse.wait) {
+    travail = true; attenteJob = { until: reponse.until, coil: reponse.coil, post: reponse.post };
+    courant = null;
+    etat = reponse.state; heure = Math.max(heure, etat.clock);
+    occuper(false);
+    dessinerPlan(null); compteurs();
+    texte('mouvement', `${reponse.rank} / ${reponse.total}, en attente`);
+    historique();
+    texte('consigne', `Le pont attend la bobine ${reponse.coil}, en traitement (${nomDe({ kind: 'post', index: reponse.post })}). Tu peux terminer, prolonger, ou déclarer une anomalie.`);
+  } else {
+    travail = false; attenteJob = null;
+    fin(reponse.reason);
+  }
+}
+
+async function fin(raison) {
   // On se recale sur l'état du serveur, qui fait foi.
+  courant = null;
   etat = (await lire('/api/state')).state;
-  heure = etat.clock;
+  heure = Math.max(heure, etat.clock);
   occuper(false);
   dessinerPlan(null);
   compteurs();
   await historique();
   // Si le dernier mouvement a lancé un traitement, on dit quand il commence et quand il finit.
   const lance = dernier && dernier.toKind === 'post' && dernier.ready > 0;
+  if (raison) { texte('consigne', raison); dernier = null; return; }
   texte('consigne', lance
     ? `Bobine ${dernier.coil} posée au ${NOMS_TRAITEMENTS[plan0.posts[dernier.to - 1][2]]} : début ${hms(dernier.start + dernier.time)}, fin prévue ${hms(dernier.ready)}. L'horloge tourne.`
     : 'Terminé. Clique une bobine puis sa destination, ou utilise les boutons.');
@@ -1138,22 +1214,26 @@ function ajuster() {
 
 function occuper(oui) {
   occupe = oui;
-  for (const id of ['decharger', 'preparer', 'charger', 'garer', 'vider', 'zonehumain', 'pause']) el(id).disabled = oui;
+  // Pendant un travail du pont, même quand il attend, on ne lance rien d'autre : seul "Arrêter" reste.
+  const pris = oui || travail;
+  for (const id of ['decharger', 'preparer', 'charger', 'garer', 'vider']) el(id).disabled = pris;
+  el('zonehumain').disabled = oui;
+  el('arreter').disabled = !travail;
   // Un seul humain à la fois : il entre s'il n'y en a pas, il sort s'il y en a un.
   // Un train arrive sur une voie libre, et repart s'il est là. Ses destinataires se cochent quand il est là.
   const train = Boolean(etat && etat.train);
-  el('train').disabled = oui || train; el('trainvide').disabled = oui || train; el('trainpart').disabled = oui || !train;
+  el('train').disabled = pris || train; el('trainvide').disabled = pris || train; el('trainpart').disabled = pris || !train;
   for (const c of el('destinataires').querySelectorAll('input')) {
-    c.disabled = oui || !train;
+    c.disabled = pris || !train;
     // Pendant un calcul, on laisse la case comme l'utilisateur vient de la mettre.
     if (!oui) c.checked = train && (!etat.trainDest || etat.trainDest.includes(c.dataset.nom));
   }
   // Un camion arrive sur une place libre ; on le charge et il repart s'il est là.
   const camion = etat && (etat.trucks || [])[Number(el('placecamion').value) - 1];
   el('fournisseur').disabled = oui; el('placecamion').disabled = oui; el('pourcamion').disabled = oui;
-  el('camionarrive').disabled = oui || Boolean(camion) || !el('placecamion').value;
-  el('camioncharge').disabled = oui || !camion;
-  el('camionpart').disabled = oui || !camion;
+  el('camionarrive').disabled = pris || Boolean(camion) || !el('placecamion').value;
+  el('camioncharge').disabled = pris || !camion;
+  el('camionpart').disabled = pris || !camion;
   el('entrer').disabled = oui || Boolean(etat && etat.human);
   el('sortir').disabled = oui || !(etat && etat.human);
 }
@@ -1179,6 +1259,8 @@ async function operation(route, attente) {
     texte('consigne', reponse.reason);
     return;
   }
+  // Un travail du pont répond par son premier pas : un mouvement, une attente, ou déjà la fin.
+  if (reponse.move || reponse.wait || reponse.done) { suite(reponse); return; }
   if (!reponse.moves) { etat = reponse.state; heure = etat.clock; occuper(false); courant = null; dessinerPlan(null); dessinerProfil(null); compteurs(); await historique(); texte('consigne', 'Fait.'); return; }
   etat = copie(reponse.before);
   heure = etat.clock;
@@ -1213,6 +1295,13 @@ el('decharger').addEventListener('click', () => operation('/api/unload', 'Calcul
 el('preparer').addEventListener('click', () => operation('/api/prepare', 'Calcul de la préparation...'));
 el('charger').addEventListener('click', () => operation('/api/load', 'Calcul du chargement...'));
 el('garer').addEventListener('click', () => operation('/api/park', 'Calcul du trajet vers le garage...'));
+// Arrêter : le mouvement en cours se termine, les suivants sont abandonnés.
+el('arreter').addEventListener('click', async () => {
+  const reponse = await lire('/api/job/stop');
+  if (!reponse.ok) { texte('consigne', reponse.reason); return; }
+  if (courant) texte('consigne', 'Arrêt demandé : le pont termine ce mouvement.');
+  else { travail = false; attenteJob = null; fin('Opération arrêtée.'); }
+});
 el('pause').addEventListener('click', () => { pause = !pause; texte('pause', pause ? 'Reprendre' : 'Pause'); dernierBattement = performance.now(); });
 // Le nombre de lignes affichées, pour le suivi et pour l'historique. Le choix est gardé d'une visite à l'autre.
 for (const id of ['lignessuivi', 'ligneshistorique']) {
@@ -1230,6 +1319,23 @@ plan.addEventListener('mousemove', (evenement) => {
   const cadre = plan.getBoundingClientRect();
   survol = { x: (evenement.clientX - cadre.left) * plan.width / cadre.width / echelle, y: (evenement.clientY - cadre.top) * plan.height / cadre.height / echelle };
   informer();
+  placerBulle(evenement.clientX, evenement.clientY);
+});
+// La bulle suit la souris sur le plan, sans sortir de la fenêtre. Elle disparaît quand la souris quitte le plan.
+function placerBulle(x, y) {
+  const bulle = el('bulle');
+  if (!el('ausurvol').checked) { bulle.style.display = 'none'; return; }
+  bulle.style.display = 'block';
+  const large = bulle.offsetWidth, haut = bulle.offsetHeight;
+  bulle.style.left = Math.max(4, x + 16 + large > window.innerWidth ? x - 16 - large : x + 16) + 'px';
+  bulle.style.top = Math.max(4, y + 16 + haut > window.innerHeight ? y - 16 - haut : y + 16) + 'px';
+}
+plan.addEventListener('mouseleave', () => { el('bulle').style.display = 'none'; });
+// Le choix "afficher au survol" est gardé d'une visite à l'autre.
+try { el('ausurvol').checked = localStorage.getItem('foloso-ausurvol') === 'oui'; } catch { /* sans importance */ }
+el('ausurvol').addEventListener('change', () => {
+  try { localStorage.setItem('foloso-ausurvol', el('ausurvol').checked ? 'oui' : 'non'); } catch { /* sans importance */ }
+  if (!el('ausurvol').checked) el('bulle').style.display = 'none';
 });
 el('entrer').addEventListener('click', humainEntre);
 el('sortir').addEventListener('click', humainSort);
@@ -1309,6 +1415,8 @@ plan.addEventListener('click', async (evenement) => {
     await historique();
     texte('consigne', 'Fais arriver un train plein, décharge-le, prépare des bobines, puis charge-les. Ou clique une bobine, puis l\'endroit où la poser.');
     ecouterSuivi();
+    // Le pont avait un travail en cours quand la page a été fermée : on le reprend.
+    if ((await lire('/api/job')).job) { travail = true; occuper(false); avancer(); }
     dernierBattement = performance.now();
     requestAnimationFrame(battre);
   } catch {
