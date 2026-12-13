@@ -47,6 +47,16 @@ module const
     real(dp) :: x = 0.0_dp, y = 0.0_dp, width = 0.0_dp
   end type door_t
 
+  ! Un partenaire : quelqu'un d'extérieur à la halle, d'où viennent ou vers qui partent les bobines.
+  ! Rôles : supplier (fournisseur), client, site (un autre site du groupe), steelworks (aciérie, pour les rebuts).
+  ! "train" et "truck" disent par où il se sert : .true. ou .false.
+  type :: partner_t
+    character(12) :: kind = ''
+    character(24) :: name = ''
+    logical :: train = .false.
+    logical :: truck = .false.
+  end type partner_t
+
   ! --- Les codes --------------------------------------------------------------
   ! L'état d'une bobine. L'ordre est imposé : brute, puis cerclée, puis emballée.
   integer, parameter :: status_raw = 0, status_strapped = 1, status_packed = 2
@@ -59,7 +69,7 @@ module const
   ! --- Les limites de lecture ---------------------------------------------------
   ! Le fichier de configuration est lu dans des tableaux de cette taille, puis recopié
   ! dans des tableaux à la bonne mesure. Ce sont des plafonds, pas des réglages.
-  integer, parameter :: max_zones = 50, max_areas = 50, max_posts = 200, max_doors = 50
+  integer, parameter :: max_zones = 50, max_areas = 50, max_posts = 200, max_doors = 50, max_partners = 50
   ! Nombre de zones fermées (un humain y travaille) qu'on sait lire en même temps.
   integer, parameter :: max_closed = 10
 

@@ -1,7 +1,8 @@
 ! Le contenu de la halle : les zones de rangement, le train et ses wagons.
 !
-! Les bobines sont couchées sur l'arrondi. Il y a trois sortes de places :
-!   wagon   un wagon du train ;
+! Les bobines sont couchées sur l'arrondi. Il y a cinq sortes de places :
+!   wagon   une berce d'un wagon du train : un wagon en porte plusieurs, alignées le long de la voie ;
+!   truck   une berce d'un camion, quand il y en a un sur sa place ;
 !   cradle  un berceau, au SOL ;
 !   saddle  un creux, au SOL+1 : la bobine repose sur les deux bobines voisines du dessous ;
 !   post    un poste de cerclage ou d'emballage, au sol.
@@ -12,7 +13,7 @@
 !
 ! L'état arrive par un fichier texte écrit par le serveur :
 !   ligne 1  : 1 si un train est sur la voie, 0 sinon
-!   ligne 2  : la bobine de chaque wagon (0 = vide)
+!   ligne 2  : la bobine de chaque berce du train, wagon après wagon (0 = vide)
 !   ligne 3  : la position du pont, x et y en mètres
 !   ensuite  : la bobine de chaque berceau, une rangée par ligne
 !   ensuite  : la bobine de chaque creux
@@ -20,6 +21,12 @@
 !   ensuite  : le nombre de zones fermées, puis pour chacune x1 y1 x2 y2 en mètres
 !   ensuite  : l'horloge de la simulation, en secondes
 !   ensuite  : pour chaque poste, l'heure de fin du traitement en cours (0 = aucun)
+!   ensuite  : pour chaque place de camion, le rang du partenaire du camion qui s'y trouve (0 = pas de camion)
+!   ensuite  : la bobine de chaque berce de camion, camion après camion
+!   ensuite  : le nombre de destinations connues, puis pour chacune le numéro de la bobine
+!              et le rang de son destinataire dans la liste des partenaires
+!   ensuite  : les destinataires du train : -1 s'il les prend tous, sinon leur nombre, puis leurs rangs
+! Les lignes des camions n'existent que si la halle a des places de camion.
 ! Une bobine s'écrit numéro x 1000 + sort x 100 + état x 10 + taille :
 ! 12013 est la bobine 12, sans anomalie, cerclée, de taille 3.
 ! Sorts : 0 rien à signaler, 1 en attente de décision après une anomalie, 2 au rebut.
@@ -30,12 +37,14 @@ module stock
   use const
   use site
   use config, only: treatment_time
+  use partners, only: known, partner_count, serves_train
   implicit none
   private
   public :: stock_t, size_of, number_of, diameter_of, status_of, flag_of
   public :: cradle_zone, cradle_row, cradle_column, cradle_x, cradle_y
   public :: saddle_zone, saddle_row, saddle_column, saddle_x, saddle_y, saddle_left
-  public :: wagon_x, wagon_y, zone_pitch, is_place, place_xy, rest_top
+  public :: wagon_x, wagon_y, wagon_body_x, wagon_of, zone_pitch, is_place, place_xy, rest_top
+  public :: truck_x, truck_y, truck_body_x, truck_body_y, truck_of
 
   type :: stock_t
     logical  :: train = .false.
@@ -46,11 +55,21 @@ module stock
     real(dp) :: clock = 0.0_dp                ! l'horloge de la simulation, en secondes
     real(dp), allocatable :: post_ready(:)     ! par poste : heure de fin du traitement, 0 s'il n'y en a pas
     real(dp) :: crane(2) = 0.0_dp
+    ! Les camions. "truck_here" : par place, le rang du partenaire du camion présent, 0 s'il n'y en a pas.
+    ! "truck" : la bobine de chaque berce, camion après camion.
+    integer, allocatable :: truck_here(:), truck(:)
+    ! Les destinations : la bobine numéro dest_coil(n) part chez le partenaire de rang dest_partner(n).
+    integer, allocatable :: dest_coil(:), dest_partner(:)
+    ! Le train sur la voie : "train_open" s'il prend les bobines de tous les clients livrés par train,
+    ! sinon il ne prend que celles des partenaires dont le rang est dans "train_dest".
+    logical :: train_open = .true.
+    integer, allocatable :: train_dest(:)
   contains
     procedure :: reset
     procedure :: read_file
     procedure :: fill
     procedure :: coil_at
+    procedure :: destination
     procedure :: is_closed
     procedure :: take_refusal
     procedure :: put_refusal
@@ -222,17 +241,67 @@ contains
     y = zones(z)%y + row_pitch*(r - 1)
   end function saddle_y
 
-  ! Centre du wagon w. La voie longe le bas de la halle.
-  pure function wagon_x(w) result(x)
+  ! Centre du wagon w, le long de la voie.
+  pure function wagon_body_x(w) result(x)
     integer, intent(in) :: w
     real(dp) :: x
     x = wagon_first_x + wagon_pitch_x*(w - 1)
+  end function wagon_body_x
+
+  ! Le wagon qui porte la berce b. Les berces sont numérotées wagon après wagon.
+  pure function wagon_of(b) result(w)
+    integer, intent(in) :: b
+    integer :: w
+    w = (b - 1)/wagon_cradles + 1
+  end function wagon_of
+
+  ! Centre de la berce b du train. Les berces se partagent la longueur du wagon.
+  pure function wagon_x(b) result(x)
+    integer, intent(in) :: b
+    real(dp) :: x
+    integer :: k
+    k = mod(b - 1, wagon_cradles) + 1
+    x = wagon_body_x(wagon_of(b)) - wagon_length/2 + (wagon_length/wagon_cradles)*(k - 0.5_dp)
   end function wagon_x
 
   pure function wagon_y() result(y)
     real(dp) :: y
     y = track_y
   end function wagon_y
+
+  ! Centre du camion t : le plateau est au milieu de sa place.
+  pure function truck_body_x(t) result(x)
+    integer, intent(in) :: t
+    real(dp) :: x
+    x = (areas(truck_area(t))%x1 + areas(truck_area(t))%x2)/2
+  end function truck_body_x
+
+  pure function truck_body_y(t) result(y)
+    integer, intent(in) :: t
+    real(dp) :: y
+    y = (areas(truck_area(t))%y1 + areas(truck_area(t))%y2)/2
+  end function truck_body_y
+
+  ! Le camion qui porte la berce b, et le centre de cette berce.
+  pure function truck_of(b) result(t)
+    integer, intent(in) :: b
+    integer :: t
+    t = (b - 1)/truck_cradles + 1
+  end function truck_of
+
+  pure function truck_x(b) result(x)
+    integer, intent(in) :: b
+    real(dp) :: x
+    integer :: k
+    k = mod(b - 1, truck_cradles) + 1
+    x = truck_body_x(truck_of(b)) - truck_length/2 + (truck_length/truck_cradles)*(k - 0.5_dp)
+  end function truck_x
+
+  pure function truck_y(b) result(y)
+    integer, intent(in) :: b
+    real(dp) :: y
+    y = truck_body_y(truck_of(b))
+  end function truck_y
 
   ! Cette place existe-t-elle ?
   pure function is_place(kind, index) result(yes)
@@ -242,7 +311,9 @@ contains
 
     select case (kind)
     case ('wagon')
-      yes = index >= 1 .and. index <= wagon_count
+      yes = index >= 1 .and. index <= berth_count
+    case ('truck')
+      yes = index >= 1 .and. index <= truck_berth_count
     case ('cradle')
       yes = index >= 1 .and. index <= cradle_count
     case ('saddle')
@@ -264,6 +335,9 @@ contains
     case ('wagon')
       x = wagon_x(index)
       y = wagon_y()
+    case ('truck')
+      x = truck_x(index)
+      y = truck_y(index)
     case ('cradle')
       x = cradle_x(index)
       y = cradle_y(index)
@@ -285,8 +359,12 @@ contains
 
     self%train = .false.
     ! "allocate" donne aux listes la taille voulue par la halle ; "source" les remplit.
-    if (allocated(self%wagon)) deallocate (self%wagon, self%cradle, self%saddle, self%post, self%post_ready)
-    allocate (self%wagon(wagon_count), self%cradle(cradle_count), self%saddle(saddle_count), self%post(post_count), source=0)
+    if (allocated(self%wagon)) deallocate (self%wagon, self%cradle, self%saddle, self%post, self%post_ready, &
+                                           self%truck_here, self%truck, self%dest_coil, self%dest_partner, self%train_dest)
+    allocate (self%wagon(berth_count), self%cradle(cradle_count), self%saddle(saddle_count), self%post(post_count), source=0)
+    allocate (self%truck_here(truck_count), self%truck(truck_berth_count), source=0)
+    allocate (self%dest_coil(0), self%dest_partner(0), self%train_dest(0))
+    self%train_open = .true.
     allocate (self%post_ready(post_count), source=0.0_dp)
     self%closed_count = 0
     self%clock = 0.0_dp
@@ -297,7 +375,8 @@ contains
     class(stock_t), intent(inout) :: self
     character(*), intent(in) :: file
     logical, intent(out) :: ok
-    integer :: unit, status, present, extra
+    integer :: unit, status, present, extra, count, n
+    integer, allocatable :: pairs(:, :)
 
     ok = .false.
     call self%reset()
@@ -325,6 +404,41 @@ contains
         self%clock = 0.0_dp
         self%post_ready = 0.0_dp
       end if
+      ! Les camions, puis les destinations. Un fichier qui s'arrête avant n'a ni camion ni destination.
+      if (extra == 0 .and. truck_count > 0) then
+        read (unit, *, iostat=extra) self%truck_here
+        if (extra == 0) read (unit, *, iostat=extra) self%truck
+        if (extra /= 0) then
+          self%truck_here = 0
+          self%truck = 0
+        end if
+      end if
+      if (extra == 0) then
+        read (unit, *, iostat=extra) count
+        if (extra == 0 .and. count > 0) then
+          allocate (pairs(2, count))
+          read (unit, *, iostat=extra) pairs
+          if (extra == 0) then
+            self%dest_coil = pairs(1, :)
+            self%dest_partner = pairs(2, :)
+          end if
+        end if
+      end if
+      ! Les destinataires du train. Un fichier qui s'arrête avant : le train les prend tous.
+      if (extra == 0) then
+        read (unit, *, iostat=extra) count
+        if (extra == 0 .and. count >= 0) then
+          self%train_open = .false.
+          deallocate (self%train_dest)
+          allocate (self%train_dest(count))
+          if (count > 0) read (unit, *, iostat=extra) self%train_dest
+          if (extra /= 0) self%train_open = .true.
+        end if
+      end if
+      ! Un rang de partenaire qui n'existe pas vaut "pas de camion".
+      do n = 1, truck_count
+        if (self%truck_here(n) < 0 .or. self%truck_here(n) > partner_count) self%truck_here(n) = 0
+      end do
     end if
     close (unit)
     if (status /= 0) return
@@ -370,6 +484,8 @@ contains
     select case (kind)
     case ('wagon')
       if (self%train) code = self%wagon(index)
+    case ('truck')
+      if (self%truck_here(truck_of(index)) /= 0) code = self%truck(index)
     case ('cradle')
       code = self%cradle(index)
     case ('saddle')
@@ -378,6 +494,19 @@ contains
       code = self%post(index)
     end select
   end function coil_at
+
+  ! Le rang du destinataire de la bobine "code" dans la liste des partenaires, 0 s'il n'est pas connu.
+  pure function destination(self, code) result(p)
+    class(stock_t), intent(in) :: self
+    integer, intent(in) :: code
+    integer :: p, n
+
+    p = 0
+    do n = 1, size(self%dest_coil)
+      if (self%dest_coil(n) == number_of(code)) p = self%dest_partner(n)
+    end do
+    if (p < 1 .or. p > partner_count) p = 0
+  end function destination
 
   ! Pourquoi on ne peut pas prendre la bobine de cette place. Vide si on peut.
   pure function take_refusal(self, kind, index) result(reason)
@@ -417,7 +546,7 @@ contains
     character(*), intent(in)   :: kind
     integer, intent(in)        :: index, code
     character(:), allocatable  :: reason
-    integer :: wanted, left
+    integer :: wanted, left, who, to
 
     reason = ''
     if (.not. is_place(kind, index)) then
@@ -433,11 +562,34 @@ contains
       if (.not. self%train) then
         reason = 'Aucun train sur la voie.'
       else if (self%wagon(index) /= 0) then
-        reason = 'Ce wagon est deja charge.'
+        reason = 'Cette berce est deja chargee.'
       else if (flag_of(code) == flag_scrap) then
         reason = 'Une bobine au rebut ne part pas sur le train.'
       else if (status_of(code) /= status_packed) then
         reason = 'Seule une bobine emballee peut partir sur le train.'
+      else if (self%destination(code) /= 0 .and. .not. serves_train(self%destination(code))) then
+        ! Une bobine sans destination connue est acceptée : c'est le cas d'un état écrit à la main.
+        reason = 'Le destinataire de cette bobine ne se livre pas par train : ' &
+                 //trim(clean(known(self%destination(code))%name))//'.'
+      else if (.not. self%train_open .and. .not. any(self%train_dest == self%destination(code))) then
+        ! "any" : vrai si au moins un élément de la liste convient.
+        reason = 'Ce train ne prend pas les bobines de ce destinataire.'
+      end if
+    case ('truck')
+      who = self%truck_here(truck_of(index))
+      to = self%destination(code)
+      if (who == 0) then
+        reason = 'Aucun camion sur cette place.'
+      else if (self%truck(index) /= 0) then
+        reason = 'Cette berce est deja chargee.'
+      else if (known(who)%kind == 'steelworks') then
+        if (flag_of(code) /= flag_scrap) reason = 'Le camion de l''acierie ne prend que des bobines au rebut.'
+      else if (flag_of(code) == flag_scrap) then
+        reason = 'Une bobine au rebut ne part que par le camion de l''acierie.'
+      else if (status_of(code) /= status_packed) then
+        reason = 'Seule une bobine emballee peut partir en camion.'
+      else if (to /= who) then
+        reason = 'Cette bobine n''est pas pour ce camion, qui va chez '//trim(clean(known(who)%name))//'.'
       end if
     case ('post')
       if (self%post(index) /= 0) then
@@ -481,6 +633,8 @@ contains
     select case (kind)
     case ('wagon')
       self%wagon(index) = 0
+    case ('truck')
+      self%truck(index) = 0
     case ('cradle')
       self%cradle(index) = 0
     case ('saddle')
@@ -506,6 +660,8 @@ contains
     select case (kind)
     case ('wagon')
       self%wagon(index) = code
+    case ('truck')
+      self%truck(index) = code
     case ('cradle')
       self%cradle(index) = code
     case ('saddle')
@@ -538,6 +694,8 @@ contains
     select case (kind)
     case ('wagon')
       z = wagon_height + diameter_of(code)
+    case ('truck')
+      z = truck_height + diameter_of(code)
     case ('cradle', 'post')
       z = diameter_of(code)
     case default
@@ -556,7 +714,7 @@ contains
   subroutine fill(self, h)
     class(stock_t), intent(in) :: self
     type(hall_t), intent(inout) :: h
-    integer :: i, w, code
+    integer :: i, w, t, code
 
     call h%clear()
     do i = 1, cradle_count
@@ -575,12 +733,23 @@ contains
     do i = 1, self%closed_count
       call h%block_area(self%closed(1, i), self%closed(2, i), self%closed(3, i), self%closed(4, i))
     end do
+    ! Un camion présent : son plateau, puis ses bobines.
+    do t = 1, truck_count
+      if (self%truck_here(t) == 0) cycle
+      call h%raise_block(truck_body_x(t), truck_body_y(t), truck_length, truck_width, truck_height)
+    end do
+    do i = 1, truck_berth_count
+      code = self%coil_at('truck', i)
+      if (code /= 0) call h%raise_block(truck_x(i), truck_y(i), diameter_of(code), coil_width, truck_height + diameter_of(code))
+    end do
     if (.not. self%train) return
     do w = 1, wagon_count
-      call h%raise_block(wagon_x(w), wagon_y(), wagon_length, wagon_width, wagon_height)
-      code = self%wagon(w)
+      call h%raise_block(wagon_body_x(w), wagon_y(), wagon_length, wagon_width, wagon_height)
+    end do
+    do i = 1, berth_count
+      code = self%wagon(i)
       if (code /= 0) &
-        call h%raise_block(wagon_x(w), wagon_y(), diameter_of(code), coil_width, wagon_height + diameter_of(code))
+        call h%raise_block(wagon_x(i), wagon_y(), diameter_of(code), coil_width, wagon_height + diameter_of(code))
     end do
   end subroutine fill
 

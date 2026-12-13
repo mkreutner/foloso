@@ -25,7 +25,7 @@
   th, td { text-align: left; padding: 4px 14px 4px 0; }
   th { color: #b0b0b0; font-weight: normal; }
   td.calcul { color: #b0b0b0; }
-  #message, #messagehalle { font-weight: bold; color: #fff; }
+  #message, #messagehalle, #messagepartenaires { font-weight: bold; color: #fff; }
 </style>
 </head>
 <body>
@@ -86,6 +86,20 @@ Si le nombre de places change, la halle repart vide.</p>
 </table>
 <h2>Le fichier</h2>
 <pre id="textehalle" style="background:#111;border:1px solid #555;padding:10px;max-width:900px;box-sizing:border-box;overflow:auto;color:#cfcfcf"></pre>
+
+<h2 style="font-size:17px;border-top:1px solid #555;padding-top:14px;margin-top:26px">Les partenaires</h2>
+<p id="messagepartenaires">Chargement...</p>
+<p>Les fournisseurs, les clients, les autres sites et l'aciérie sont décrits dans le fichier <code id="fichierpartenaires">data/partenaires.nml</code>.
+Pour changer la liste, modifie ce fichier dans un éditeur de texte, puis clique "Recharger les partenaires".
+Tant que tu n'as pas rechargé, rien ne change. Le Fortran contrôle le fichier : s'il le refuse, la liste en service reste en place.</p>
+<div class="barre">
+  <button class="action" id="rechargerpartenaires">Recharger les partenaires</button>
+  <button id="partenairesdefaut">Liste par défaut</button>
+</div>
+<table>
+  <thead><tr><th>Nom</th><th>Rôle</th><th>Par train</th><th>Par camion</th></tr></thead>
+  <tbody id="partenaires"></tbody>
+</table>
 
 <script>
 'use strict';
@@ -153,6 +167,21 @@ el('defaut').addEventListener('click', () => {
   if (confirm('Revenir aux valeurs par défaut ?')) charger('/api/config/default', 'Valeurs par défaut remises.');
 });
 
+// --- Les partenaires ----------------------------------------------------------
+const ROLES_PARTENAIRES = { supplier: 'fournisseur', client: 'client', site: 'autre site', steelworks: 'aciérie (rebuts)' };
+async function chargerPartenaires(route, dit) {
+  const liste = await lire(route);
+  if (!liste.ok) { el('messagepartenaires').textContent = 'Refusé par le Fortran : ' + liste.reason; return; }
+  el('fichierpartenaires').textContent = liste.file;
+  el('partenaires').innerHTML = liste.partners.map((p) => `<tr><td>${p.name}</td><td>${ROLES_PARTENAIRES[p.kind] || p.kind}</td><td>${p.train ? 'oui' : 'non'}</td><td>${p.truck ? 'oui' : 'non'}</td></tr>`).join('');
+  el('messagepartenaires').textContent = dit + (liste.pending ? ' Le fichier a changé depuis le dernier rechargement : pas encore en service.' : '')
+    + (liste.isDefault ? '' : ' Liste différente de la liste par défaut.');
+}
+el('rechargerpartenaires').addEventListener('click', () => chargerPartenaires('/api/partners/reload', 'Partenaires rechargés.'));
+el('partenairesdefaut').addEventListener('click', () => {
+  if (confirm('Remplacer data/partenaires.nml par la liste par défaut ?')) chargerPartenaires('/api/partners/default', 'Liste par défaut remise.');
+});
+
 // --- La halle ---------------------------------------------------------------
 const TAILLES = ['', 'petite', 'moyenne', 'grosse'];
 const ROLES = { strapping: 'cerclage', packing: 'emballage', check: 'vérification', scrap: 'rebuts', truck: 'camion' };
@@ -163,7 +192,8 @@ function montrerHalle(halle, dit) {
   el('comptes').innerHTML = [
     ['Dimensions', `${m(halle.length)} x ${m(halle.width)}, ${m(halle.top)} sous crochet`],
     ['Places de rangement', `${halle.cradles} berceaux au sol, ${halle.saddles} creux au-dessus`],
-    ['Postes', halle.posts], ['Wagons', halle.wagons], ['Portes', halle.doors],
+    ['Postes', halle.posts], ['Train', `${halle.wagons / halle.wagonCradles} wagons de ${halle.wagonCradles} berces`],
+    ['Camions', halle.trucks ? `${halle.trucks} places, ${halle.truckCradles} berces par camion` : 'aucune place'], ['Portes', halle.doors],
     ['Bobines en halle', halle.stored],
     ['Fichier', (halle.isDefault ? 'identique à la halle par défaut' : 'différent de la halle par défaut')
       + (halle.pending ? ' - modifié depuis le dernier rechargement : pas encore en service' : '')],
@@ -191,6 +221,7 @@ el('halledefaut').addEventListener('click', () => {
   try {
     postes = (await lire('/api/layout')).posts.map((poste) => poste[2]);
     montrerHalle(await lire('/api/hall'), 'Halle en cours.');
+    await chargerPartenaires('/api/partners', 'Liste en cours.');
     await charger('/api/config', 'Réglages en cours.');
   } catch {
     el('message').textContent = 'Le serveur ne répond pas.';

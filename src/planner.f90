@@ -11,7 +11,7 @@ module planner
   use json, only: num
   implicit none
   private
-  public :: plan_unload, plan_load, plan_prepare, plan_move, plan_single, plan_park, print_layout
+  public :: plan_unload, plan_load, plan_truck, plan_prepare, plan_move, plan_single, plan_park, print_layout
 
   ! Les sortes de places en halle. Les deux premières forment le stock, dans l'ordre où on les essaie.
   character(6), parameter :: hall_kinds(3) = ['cradle', 'saddle', 'post  ']
@@ -121,6 +121,32 @@ contains
     end do
   end subroutine oldest_coil
 
+  ! La plus ancienne bobine de la halle (stock ou poste) qu'on peut prendre et que la place
+  ! d'arrivée accepte : ce sont les règles de pose qui trient, pas cette recherche.
+  ! "index" vaut 0 s'il n'y en a pas.
+  subroutine oldest_for(st, to_kind, to, kind, index)
+    type(stock_t), intent(in) :: st
+    character(*), intent(in)  :: to_kind
+    integer, intent(in)  :: to
+    integer, intent(out) :: kind, index
+    integer :: k, i, code, oldest
+
+    kind = 0
+    index = 0
+    oldest = huge(1)
+    do k = 1, size(hall_kinds)
+      do i = 1, count_of(trim(hall_kinds(k)))
+        code = st%coil_at(trim(hall_kinds(k)), i)
+        if (code == 0 .or. number_of(code) >= oldest) cycle
+        if (len(st%take_refusal(trim(hall_kinds(k)), i)) > 0) cycle
+        if (len(st%put_refusal(to_kind, to, code)) > 0) cycle
+        oldest = number_of(code)
+        kind = k
+        index = i
+      end do
+    end do
+  end subroutine oldest_for
+
   ! Le premier poste libre d'une sorte (strapping ou packing), 0 s'il n'y en a pas.
   pure function free_post(st, kind) result(index)
     type(stock_t), intent(in) :: st
@@ -192,7 +218,7 @@ contains
     end do
   end function earliest_post
 
-  ! Décharge chaque wagon plein vers la meilleure place de stock.
+  ! Décharge chaque berce pleine du train vers la meilleure place de stock.
   subroutine plan_unload(h, st, speed)
     type(hall_t), intent(inout)  :: h
     type(stock_t), intent(inout) :: st
@@ -204,7 +230,7 @@ contains
     crane = hook_on(h, st%crane(1), st%crane(2))
     moves = 0
     print '(a)', '{"ok":true,"moves":['
-    do w = 1, wagon_count
+    do w = 1, berth_count
       if (.not. st%train .or. st%wagon(w) == 0) cycle
       call best_storage(st, st%wagon(w), wagon_x(w), wagon_y(), speed, kind, best)
       if (best == 0) cycle                      ! aucune place pour cette bobine : on essaie la suivante
@@ -214,8 +240,9 @@ contains
     print '(a)', '],"clock":'//num(st%clock)//'}'
   end subroutine plan_unload
 
-  ! Charge chaque wagon vide avec la plus ancienne des bobines emballées qu'on peut prendre,
-  ! en stock ou sur un poste. Une bobine qui en porte une autre n'est pas prenable.
+  ! Charge chaque berce vide du train avec la plus ancienne des bobines que le train accepte :
+  ! emballée, pas au rebut, et dont le destinataire se livre par train.
+  ! Une bobine qui en porte une autre n'est pas prenable.
   subroutine plan_load(h, st, speed)
     type(hall_t), intent(inout)  :: h
     type(stock_t), intent(inout) :: st
@@ -227,15 +254,48 @@ contains
     crane = hook_on(h, st%crane(1), st%crane(2))
     moves = 0
     print '(a)', '{"ok":true,"moves":['
-    do w = 1, wagon_count
+    do w = 1, berth_count
       if (.not. st%train .or. st%wagon(w) /= 0) cycle
-      call oldest_coil(st, status_packed, size(hall_kinds), kind, best)
-      if (best == 0) exit                       ! plus aucune bobine emballée à prendre
+      call oldest_for(st, 'wagon', w, kind, best)
+      if (best == 0) exit                       ! plus aucune bobine à prendre pour le train
       call move(h, st, speed, crane, trim(hall_kinds(kind)), best, 'wagon', w, moves, ok)
       if (.not. ok) exit
     end do
     print '(a)', '],"clock":'//num(st%clock)//'}'
   end subroutine plan_load
+
+  ! Charge le camion de la place "spot" : chaque berce vide reçoit la plus ancienne des bobines
+  ! que ce camion accepte. Un camion ordinaire prend les bobines emballées de son destinataire ;
+  ! celui de l'aciérie prend les rebuts.
+  subroutine plan_truck(h, st, speed, spot)
+    type(hall_t), intent(inout)  :: h
+    type(stock_t), intent(inout) :: st
+    real(dp), intent(in) :: speed(3)
+    integer, intent(in)  :: spot
+    integer :: b, kind, best, crane(3), moves
+    logical :: ok
+
+    if (spot < 1 .or. spot > truck_count) then
+      print '(a)', '{"ok":false,"reason":"Cette place de camion n''existe pas."}'
+      return
+    end if
+    if (st%truck_here(spot) == 0) then
+      print '(a)', '{"ok":false,"reason":"Aucun camion sur cette place."}'
+      return
+    end if
+    call st%fill(h)
+    crane = hook_on(h, st%crane(1), st%crane(2))
+    moves = 0
+    print '(a)', '{"ok":true,"moves":['
+    do b = (spot - 1)*truck_cradles + 1, spot*truck_cradles
+      if (st%truck(b) /= 0) cycle
+      call oldest_for(st, 'truck', b, kind, best)
+      if (best == 0) exit                       ! plus aucune bobine pour ce camion
+      call move(h, st, speed, crane, trim(hall_kinds(kind)), best, 'truck', b, moves, ok)
+      if (.not. ok) exit
+    end do
+    print '(a)', '],"clock":'//num(st%clock)//'}'
+  end subroutine plan_truck
 
   ! Prépare des bobines pour le départ. D'abord, le pont fait le ménage : les bobines au rebut vont
   ! dans la zone des rebuts, d'où qu'elles viennent, tant qu'il y reste un poste libre. Puis il
@@ -487,6 +547,8 @@ contains
     print '(a)', '"coilWidth":'//num(coil_width)//','
     print '(a)', '"coilDiameters":['//num(coil_diameters(1))//','//num(coil_diameters(2))//','//num(coil_diameters(3))//'],'
     print '(a)', '"wagonHeight":'//num(wagon_height)//',"wagonLength":'//num(wagon_length)//',"wagonWidth":'//num(wagon_width)//','
+    print '(a, i0, a, i0, a)', '"wagonCradles":', wagon_cradles, ',"truckCradles":', truck_cradles, ','
+    print '(a)', '"truckHeight":'//num(truck_height)//',"truckLength":'//num(truck_length)//',"truckWidth":'//num(truck_width)//','
     print '(a)', '"rowPitch":'//num(row_pitch)//',"parking":['//num(crane_parking(1))//','//num(crane_parking(2))//'],' &
       //'"home":['//num(crane_home(1))//','//num(crane_home(2))//'],'
     print '(a)', '"zones":['
@@ -522,9 +584,25 @@ contains
       print '(a, 3(i0, a))', '['//num(saddle_x(n))//','//num(saddle_y(n))//',', saddle_zone(n), ',', saddle_row(n), ',', &
         saddle_column(n), ']'//merge(',', ' ', n < saddle_count)
     end do
+    ! "wagons" : les berces du train, qui sont les places : x, y, numéro du wagon.
+    ! "wagonBodies" : le centre de chaque wagon, pour le dessiner.
     print '(a)', '],"wagons":['
+    do n = 1, berth_count
+      print '(a, i0, a)', '['//num(wagon_x(n))//','//num(wagon_y())//',', wagon_of(n), ']'//merge(',', ' ', n < berth_count)
+    end do
+    print '(a)', '],"wagonBodies":['
     do n = 1, wagon_count
-      print '(a)', '['//num(wagon_x(n))//','//num(wagon_y())//']'//merge(',', ' ', n < wagon_count)
+      print '(a)', '['//num(wagon_body_x(n))//','//num(wagon_y())//']'//merge(',', ' ', n < wagon_count)
+    end do
+    ! "trucks" : par place de camion, son nom et le centre du plateau. "truckBerths" : les berces, x, y, numéro de la place.
+    print '(a)', '],"trucks":['
+    do n = 1, truck_count
+      print '(a)', '{"name":"'//trim(clean(areas(truck_area(n))%name))//'","x":'//num(truck_body_x(n))//',"y":' &
+        //num(truck_body_y(n))//'}'//merge(',', ' ', n < truck_count)
+    end do
+    print '(a)', '],"truckBerths":['
+    do n = 1, truck_berth_count
+      print '(a, i0, a)', '['//num(truck_x(n))//','//num(truck_y(n))//',', truck_of(n), ']'//merge(',', ' ', n < truck_berth_count)
     end do
     print '(a)', ']}'
   end subroutine print_layout

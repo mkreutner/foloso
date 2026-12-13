@@ -12,7 +12,7 @@ module site
   use const
   implicit none
   private
-  public :: load_site, clean
+  public :: load_site, clean, text
 
   ! --- La halle ---------------------------------------------------------------
   ! Longueur (X), largeur (Y), hauteur sous crochet (Z) et côté d'une case de la grille, en mètres.
@@ -38,9 +38,19 @@ module site
   real(dp), public, protected :: coil_diameters(3) = 0.0_dp
 
   ! --- Le train ---------------------------------------------------------------
-  integer, public, protected  :: wagon_count = 0
+  ! Un wagon porte plusieurs berces, alignées le long de la voie. Une berce reçoit une bobine.
+  ! "berth_count" est le nombre de berces du train entier : ce sont elles, les places de pose.
+  integer, public, protected  :: wagon_count = 0, wagon_cradles = 0, berth_count = 0
   real(dp), public, protected :: wagon_first_x = 0.0_dp, wagon_pitch_x = 0.0_dp, track_y = 0.0_dp
   real(dp), public, protected :: wagon_height = 0.0_dp, wagon_length = 0.0_dp, wagon_width = 0.0_dp
+
+  ! --- Les camions ------------------------------------------------------------
+  ! Une place de camion est une zone de rôle "truck". Tous les camions ont le même plateau :
+  ! sa longueur, sa largeur, sa hauteur, et son nombre de berces.
+  ! "truck_area" dit quelle zone est la place de chaque camion.
+  integer, public, protected  :: truck_count = 0, truck_cradles = 0, truck_berth_count = 0
+  real(dp), public, protected :: truck_length = 0.0_dp, truck_width = 0.0_dp, truck_height = 0.0_dp
+  integer, allocatable, public, protected :: truck_area(:)
 
   ! --- Les zones de rangement ---------------------------------------------------
   type(zone_t), allocatable, public, protected :: zones(:)
@@ -81,6 +91,7 @@ contains
     if (len(reason) == 0) call read_areas(unit, reason)
     if (len(reason) == 0) call read_posts(unit, reason)
     if (len(reason) == 0) call read_doors(unit, reason)
+    if (len(reason) == 0) call read_truck(unit, reason)
     close (unit)
   end subroutine load_site
 
@@ -161,13 +172,14 @@ contains
   subroutine read_train(unit, reason)
     integer, intent(in) :: unit
     character(:), allocatable, intent(inout) :: reason
-    integer  :: wagons
+    integer  :: wagons, cradles
     real(dp) :: first_x, pitch_x
     character(256) :: message
     integer :: status
-    namelist /train/ wagons, first_x, pitch_x, track_y, wagon_height, wagon_length, wagon_width
+    namelist /train/ wagons, cradles, first_x, pitch_x, track_y, wagon_height, wagon_length, wagon_width
 
-    wagons = 0; first_x = 0.0_dp; pitch_x = 0.0_dp; track_y = 0.0_dp
+    ! Un fichier qui ne dit rien des berces garde une bobine par wagon.
+    wagons = 0; cradles = 1; first_x = 0.0_dp; pitch_x = 0.0_dp; track_y = 0.0_dp
     wagon_height = 0.0_dp; wagon_length = 0.0_dp; wagon_width = 0.0_dp
     rewind (unit)
     read (unit, nml=train, iostat=status, iomsg=message)
@@ -180,8 +192,18 @@ contains
     else if (.not. inside(first_x - wagon_length/2, track_y - wagon_width/2) .or. &
              .not. inside(first_x + pitch_x*(wagons - 1) + wagon_length/2, track_y + wagon_width/2)) then
       reason = 'Train : les wagons sortent de la halle.'
+    else if (pitch_x < wagon_length) then
+      reason = 'Train : les wagons se chevauchent (pitch_x plus petit que wagon_length).'
+    else if (cradles < 1) then
+      reason = 'Train : il faut au moins une berce par wagon (cradles).'
+    else if (wagon_length/cradles < maxval(coil_diameters)) then
+      ! Chaque berce doit loger la plus grosse bobine.
+      reason = 'Train : '//text(cradles)//' berces ne tiennent pas sur un wagon de cette longueur.'
+    else if (wagon_width < coil_width) then
+      reason = 'Train : le wagon est moins large qu''une bobine.'
     end if
-    wagon_count = wagons; wagon_first_x = first_x; wagon_pitch_x = pitch_x
+    wagon_count = wagons; wagon_cradles = cradles; berth_count = wagons*cradles
+    wagon_first_x = first_x; wagon_pitch_x = pitch_x
   end subroutine read_train
 
   subroutine read_zones(unit, reason)
@@ -361,6 +383,49 @@ contains
       reason = 'Halle, rubrique '//group//' illisible : '//clean(trim(message))
     end if
   end function unreadable
+
+  ! Les camions. La rubrique "truck" décrit le plateau ; les places viennent des zones de rôle "truck".
+  ! Une halle sans place de camion n'a pas besoin de cette rubrique.
+  subroutine read_truck(unit, reason)
+    integer, intent(in) :: unit
+    character(:), allocatable, intent(inout) :: reason
+    integer  :: cradles, n
+    real(dp) :: length, width, height
+    character(256) :: message
+    integer :: status
+    namelist /truck/ cradles, length, width, height
+
+    ! "pack" garde les numéros des zones dont le rôle est "truck".
+    truck_area = pack([(n, n=1, size(areas))], areas%kind == 'truck')
+    truck_count = size(truck_area)
+    truck_cradles = 0; truck_berth_count = 0
+    if (truck_count == 0) return
+
+    cradles = 0; length = 0.0_dp; width = 0.0_dp; height = 0.0_dp
+    rewind (unit)
+    read (unit, nml=truck, iostat=status, iomsg=message)
+    if (status /= 0) then
+      reason = unreadable('truck', status, message)
+    else if (cradles < 1) then
+      reason = 'Camion : il faut au moins une berce (cradles).'
+    else if (min(length, width, height) <= 0.0_dp) then
+      reason = 'Camion : length, width et height doivent etre positifs.'
+    else if (length/cradles < maxval(coil_diameters)) then
+      reason = 'Camion : '//text(cradles)//' berces ne tiennent pas sur un plateau de cette longueur.'
+    else if (width < coil_width) then
+      reason = 'Camion : le plateau est moins large qu''une bobine.'
+    else
+      do n = 1, truck_count
+        if (length > areas(truck_area(n))%x2 - areas(truck_area(n))%x1 .or. &
+            width > areas(truck_area(n))%y2 - areas(truck_area(n))%y1) then
+          reason = 'Camion : le plateau ne tient pas sur la place '//trim(clean(areas(truck_area(n))%name))//'.'
+          exit
+        end if
+      end do
+    end if
+    truck_cradles = cradles; truck_berth_count = truck_count*cradles
+    truck_length = length; truck_width = width; truck_height = height
+  end subroutine read_truck
 
   ! Le rectangle d'une zone de rangement : x1, y1, x2, y2.
   pure function zone_box(n) result(box)

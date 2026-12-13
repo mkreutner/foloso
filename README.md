@@ -25,6 +25,10 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 - **Pilotage d'un traitement et anomalies.** Depuis le suivi, un traitement en cours peut être terminé, prolongé, ou mis en anomalie : cerclage détendu, télescopage, spires lâches, bords abîmés, emballage endommagé. La bobine est alors bloquée jusqu'à ce qu'un humain entre dans la zone et décide : conforme, à retraiter, à reconditionner, déclassée ou rebut. Une décision n'est pas définitive : un humain présent dans une zone peut juger n'importe laquelle de ses bobines, et revoir un sort déjà fixé.
 - **Zone des rebuts.** Neuf postes, pour des bobines de toute taille. Seule une bobine au rebut y est admise, et "Préparer" commence par les y porter.
 - **Garage du pont.** Un bouton range le pont à sa place de repos, crochet en haut, là où il ne survole aucune zone.
+- **Train à berces.** Un wagon porte plusieurs berces, une bobine par berce. Dans la halle par défaut : cinq wagons de sept berces, soit 35 bobines par train.
+- **Arrivées et départs du train.** Un train arrive plein, d'un fournisseur ou de plusieurs, ou bien vide. Il repart quand on le décide : vide, plein ou à moitié. On peut le vider puis le recharger, et cocher les destinataires qu'il accepte.
+- **Partenaires.** Fournisseurs, clients, autres sites et aciérie sont dans un fichier `namelist`, `partenaires.nml`. Un train vient d'un fournisseur ; chaque bobine part chez un destinataire. Un client se livre par train, par camion, ou les deux ; un autre site par camion seulement.
+- **Camions.** Un camion arrive sur une des trois places pour un destinataire. Le pont y charge les bobines emballées de ce destinataire, puis le camion part. Le camion de l'aciérie emporte les rebuts. Le train ne prend que les bobines d'un client livré par train.
 - **Toute la halle dans un fichier.** Dimensions, pont, train, bobines, zones, postes et portes sont décrits dans un fichier `namelist`, `halle.nml`. Aucune de ces valeurs n'est dans le code : on change de halle sans recompiler, avec le bouton "Recharger la halle". Le Fortran contrôle le fichier et dit ce qui cloche.
 - **Réglages sans recompiler.** La durée dépend du traitement, de la taille de la bobine et du poste. Ces valeurs sont dans un fichier `namelist`, que le Fortran relit à chaque opération. Une page de paramétrage les modifie.
 - **Vérification par un humain.** Un bonhomme entre par la porte piétonne, marche jusqu'à la zone choisie et vérifie ses bobines. Tant qu'il y est, la zone est fermée : le pont la contourne, et rien ne s'y prend ni ne s'y pose.
@@ -45,8 +49,9 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 - L'arrivée des trains à des heures données.
 - Plusieurs humains, dans plusieurs zones à la fois.
 - Les incidents pendant un transfert : chute de la charge, panne, collision.
-- Les camions, sur trois places, pour les départs vers un client ou un autre site.
-- La sortie des rebuts : camion de l'aciérie, bande transporteuse ou convoyeur.
+- La prise manuelle du pont, par boutons puis à la manette.
+- Les incidents des camions.
+- La sortie des rebuts par bande transporteuse ou convoyeur.
 - Les portes : ouvertes ou fermées, et leur pilotage.
 - Les chemins piétons, interdits de survol.
 - Les feux tricolores, qui bloquent une zone quand quelqu'un y entre.
@@ -90,11 +95,12 @@ Le Fortran calcule, le serveur garde l'état, la page dessine.
 | `src/const.f90` | Les types (zone, poste, porte), les états d'une bobine et les tailles maximales des tableaux |
 | `src/site.f90` | La halle, lue et contrôlée depuis un fichier `namelist` |
 | `src/kinds.f90` | La précision des nombres réels |
+| `src/partners.f90` | Les partenaires, lus et contrôlés depuis un fichier `namelist` |
 | `src/hall.f90` | La grille 3D de la halle et la carte des hauteurs |
 | `src/heap.f90` | Un tas binaire, pour la recherche de trajet |
 | `src/astar.f90` | La recherche du trajet le plus rapide |
-| `src/stock.f90` | Les places (wagons, berceaux, creux, postes), les zones fermées et les règles de prise et de pose |
-| `src/planner.f90` | Les mouvements : décharger, préparer, charger, mouvement à la main |
+| `src/stock.f90` | Les places (berces de wagon et de camion, berceaux, creux, postes), les zones fermées, les destinations et les règles de prise et de pose |
+| `src/planner.f90` | Les mouvements : décharger, préparer, charger le train ou un camion, mouvement à la main |
 | `src/json.f90` | L'écriture des nombres en JSON |
 | `src/config.f90` | Les réglages lus dans un fichier `namelist` : durée des traitements |
 | `src/main.f90` | La lecture de la ligne de commande |
@@ -102,6 +108,7 @@ Le Fortran calcule, le serveur garde l'état, la page dessine.
 | `web/index.html` | La page, en un seul fichier et sans framework |
 | `web/parametres.html` | La page de paramétrage : les traitements, et le rechargement de la halle |
 | `config/halle.nml` | La halle par défaut. Le simulateur travaille sur une copie, `data/halle.nml` |
+| `config/partenaires.nml` | Les partenaires par défaut. Le simulateur travaille sur une copie, `data/partenaires.nml` |
 | `config/traitements.nml` | Les traitements par défaut. Le simulateur travaille sur une copie, `data/traitements.nml` |
 | `justfile` | Les commandes du projet |
 
@@ -115,6 +122,8 @@ Il s'utilise aussi seul. Toutes ses réponses sont en JSON.
 |---|---|
 | `pont layout` | La géométrie de la halle |
 | `pont config` | Les réglages lus dans le fichier de configuration |
+| `pont partners` | La liste des partenaires |
+| `pont truck <état> n` | Les mouvements du chargement du camion de la place n |
 | `pont unload <état>` | Les mouvements d'un déchargement |
 | `pont prepare <état>` | Les mouvements d'une préparation : cerclage, emballage, retour en stock |
 | `pont load <état>` | Les mouvements d'un chargement |
@@ -122,7 +131,7 @@ Il s'utilise aussi seul. Toutes ses réponses sont en JSON.
 | `pont path <état> x1 y1 x2 y2` | Un trajet à vide entre deux points |
 | `pont park <état>` | Le trajet du pont jusqu'à son garage |
 
-`<état>` est un fichier texte, décrit en tête de `src/stock.f90`. Le fichier de la halle est décrit par ses commentaires, dans `config/halle.nml` ; son nom vient de la variable d'environnement `FOLOSO_HALL`, à défaut `data/halle.nml`. Le fichier des traitements est décrit en tête de `src/config.f90` ; son nom vient de `FOLOSO_CONFIG`, à défaut `data/traitements.nml`.
+`<état>` est un fichier texte, décrit en tête de `src/stock.f90`. Le fichier de la halle est décrit par ses commentaires, dans `config/halle.nml` ; son nom vient de la variable d'environnement `FOLOSO_HALL`, à défaut `data/halle.nml`. Le fichier des partenaires est décrit en tête de `src/partners.f90` ; son nom vient de `FOLOSO_PARTNERS`, à défaut `data/partenaires.nml`. Le fichier des traitements est décrit en tête de `src/config.f90` ; son nom vient de `FOLOSO_CONFIG`, à défaut `data/traitements.nml`.
 
 ### La recherche de trajet
 
