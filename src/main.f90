@@ -17,8 +17,8 @@ program pont
   use kinds, only: dp
   use site, only: load_site, hall_length, hall_width, hall_top, cell_step, empty_margin, speed => crane_speed
   use hall, only: hall_t
-  use stock, only: stock_t
-  use planner, only: plan_unload, plan_load, plan_truck, plan_prepare, plan_move, plan_single, plan_park, print_layout
+  use stock, only: stock_t, is_place
+  use planner, only: plan_check, plan_unload, plan_load, plan_truck, plan_prepare, plan_move, plan_single, plan_park, print_layout
   use partners, only: load_partners, print_partners
   use json, only: print_error
   use config, only: load_config, print_config
@@ -74,7 +74,7 @@ program pont
 
   if (command_argument_count() < 2) then
     call print_error('Usage : pont layout | config | partners | unload <etat> | prepare <etat> | load <etat> ' &
-      //'| truck <etat> n | move <etat> ... | path <etat> ...')
+      //'| truck <etat> n | check <etat> ... | move <etat> ... | path <etat> ...')
     stop
   end if
   call get_command_argument(2, file)
@@ -100,6 +100,29 @@ program pont
       call plan_truck(h, st, speed, spot)
     else
       call print_error('Il faut : truck <etat> n, ou n est le numero de la place de camion.')
+    end if
+  case ('check')
+    ! check <etat> <place> n            : peut-on prendre la bobine de cette place ?
+    ! check <etat> <place> n <place> m  : la prendre et la poser là, tout de suite.
+    from_kind = ''
+    to_kind = ''
+    from = 0
+    to = 0
+    status = 1
+    if (command_argument_count() >= 4) then
+      call get_command_argument(3, from_kind)
+      call get_command_argument(4, word)
+      read (word, *, iostat=status) from
+    end if
+    if (status == 0 .and. command_argument_count() >= 6) then
+      call get_command_argument(5, to_kind)
+      call get_command_argument(6, word)
+      read (word, *, iostat=status) to
+    end if
+    if (status == 0 .and. is_place(trim(from_kind), from)) then
+      call plan_check(st, trim(from_kind), from, trim(to_kind), to)
+    else
+      call print_error('Il faut : check <etat> <place> n [<place> m]. Places : wagon, truck, cradle, saddle, post.')
     end if
   case ('prepare')
     call plan_prepare(h, st, speed)

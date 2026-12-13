@@ -11,7 +11,7 @@ module planner
   use json, only: num
   implicit none
   private
-  public :: plan_unload, plan_load, plan_truck, plan_prepare, plan_move, plan_single, plan_park, print_layout
+  public :: plan_check, plan_unload, plan_load, plan_truck, plan_prepare, plan_move, plan_single, plan_park, print_layout
 
   ! Les sortes de places en halle. Les deux premières forment le stock, dans l'ordre où on les essaie.
   character(6), parameter :: hall_kinds(3) = ['cradle', 'saddle', 'post  ']
@@ -263,6 +263,52 @@ contains
     end do
     print '(a)', '],"clock":'//num(st%clock)//'}'
   end subroutine plan_load
+
+  ! Juge une prise ou une pose faite à la main, sans calculer de trajet : le pont est déjà sur place.
+  ! Sans place d'arrivée ("to_kind" vide), dit seulement si on peut prendre la bobine.
+  ! Avec une place d'arrivée, prend la bobine et la pose, à l'heure de l'horloge, et rend le
+  ! mouvement comme le fait "move", avec une durée nulle.
+  subroutine plan_check(st, from_kind, from, to_kind, to)
+    type(stock_t), intent(inout) :: st
+    character(*), intent(in) :: from_kind, to_kind
+    integer, intent(in) :: from, to
+    character(:), allocatable :: reason
+    integer  :: coil, before
+    real(dp) :: x, y, ready
+
+    reason = st%take_refusal(from_kind, from)
+    ! À la main, on ne reprend pas une bobine dont le traitement n'est pas fini.
+    if (len(reason) == 0 .and. from_kind == 'post') then
+      if (st%post_ready(from) > st%clock) reason = 'Le traitement de cette bobine n''est pas fini.'
+    end if
+    if (len(reason) == 0 .and. len(to_kind) > 0) then
+      if (.not. is_place(to_kind, to)) reason = 'Cette place n''existe pas.'
+    end if
+    if (len(reason) == 0 .and. len(to_kind) > 0) then
+      ! La bobine quitte d'abord sa place : elle ne peut pas servir d'appui à sa propre pose.
+      call st%take(from_kind, from, coil)
+      reason = st%put_refusal(to_kind, to, coil)
+    end if
+    if (len(reason) > 0) then
+      print '(a)', '{"ok":false,"reason":"'//reason//'"}'
+      return
+    end if
+    if (len(to_kind) == 0) then
+      print '(a)', '{"ok":true}'
+      return
+    end if
+    before = status_of(coil)
+    call st%put(to_kind, to, coil)
+    ready = 0.0_dp
+    if (to_kind == 'post') ready = st%post_ready(to)
+    call place_xy(to_kind, to, x, y)
+    print '(a)', '{"ok":true,"moves":['
+    print '(a, 5(i0, a))', '{"coil":', number_of(coil), ',"fromKind":"'//from_kind//'","from":', from, &
+      ',"toKind":"'//to_kind//'","to":', to, ',"before":', before, ',"status":', status_of(st%coil_at(to_kind, to)), ','
+    print '(a)', '"start":'//num(st%clock)//',"wait":0,"ready":'//num(ready)//',"pickTime":0,"time":0,'
+    print '(a)', '"points":[['//num(x)//','//num(y)//','//num(rest_top(to_kind, to, coil))//']]}'
+    print '(a)', '],"clock":'//num(st%clock)//'}'
+  end subroutine plan_check
 
   ! Charge le camion de la place "spot" : chaque berce vide reçoit la plus ancienne des bobines
   ! que ce camion accepte. Un camion ordinaire prend les bobines emballées de son destinataire ;

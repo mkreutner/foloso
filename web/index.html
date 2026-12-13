@@ -40,6 +40,12 @@
   .ligne { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
   .ligne select { flex: 1; min-width: 0; }
   #consigne { min-height: 2.4em; }
+  /* Le pavé de la prise manuelle : trois colonnes pour les directions, une pour le crochet. */
+  .pave { display: grid; grid-template-columns: repeat(3, 44px) 1fr; gap: 6px; align-items: center; }
+  .pave button { padding: 8px 0; touch-action: none; user-select: none; }
+  .pave button.tenu { background: #f0a000; color: #000; }
+  .pave .centre { text-align: center; font-size: 12px; color: #b0b0b0; }
+  #manuel.actif { background: #f0a000; color: #000; border-color: #f0a000; }
   /* Une hauteur fixe, pour que les cartes du dessous ne sautent pas quand le texte change. */
   #infos { min-height: 9.5em; }
   /* La bulle d'informations, près de la souris quand "afficher au survol" est coché. */
@@ -93,6 +99,28 @@
     <div id="infos">Passe la souris sur la halle : bobine, poste, zone, wagon, camion, porte, pont.</div>
   </div>
   <div class="encart">
+    <h3>Pont</h3>
+    <div class="boutons">
+      <button class="action" id="garer">Ranger le pont</button>
+      <button id="arreter">Arrêter</button>
+      <button id="manuel">Prise manuelle</button>
+    </div>
+    <div id="pave" style="display:none;margin-top:10px">
+      <div class="pave">
+        <span></span><button data-tenir="arriere" title="flèche haut">&#9650;</button><span></span><button data-tenir="monter" title="U, ou Page précédente">Monter (U)</button>
+        <button data-tenir="gauche" title="flèche gauche">&#9664;</button><span class="centre" id="pavehauteur">-</span><button data-tenir="droite" title="flèche droite">&#9654;</button><span></span>
+        <span></span><button data-tenir="avant" title="flèche bas">&#9660;</button><span></span><button data-tenir="descendre" title="D, ou Page suivante">Descendre (D)</button>
+      </div>
+      <div class="boutons" style="margin-top:8px">
+        <button class="action" id="manuelprendre" title="T, ou Espace">Prendre (T)</button>
+        <button class="action" id="manuelposer" title="R, ou Espace">Poser (R)</button>
+      </div>
+      <div class="ligne" style="margin:8px 0 0"><label for="allure">Allure</label><select id="allure"><option value="1">lente : vitesse réelle</option><option value="4" selected>normale : x 4</option><option value="12">rapide : x 12</option></select></div>
+      <div id="manuelinfo" style="margin-top:8px;color:#b0b0b0;min-height:2.4em"></div>
+      <div style="color:#808080;font-size:12px">Clavier : flèches pour le pont, U et D pour monter et descendre le crochet, T pour prendre, R pour poser.</div>
+    </div>
+  </div>
+  <div class="encart">
     <h3>Train et bobines</h3>
     <div class="ligne"><label for="fournisseur">Fournisseur</label><select id="fournisseur"><option value="0">plusieurs fournisseurs</option></select></div>
     <div class="boutons">
@@ -118,13 +146,6 @@
       <button class="action" id="camionpart">Le camion part</button>
     </div>
     <div id="camions" style="margin-top:8px;color:#b0b0b0"></div>
-  </div>
-  <div class="encart">
-    <h3>Pont</h3>
-    <div class="boutons">
-      <button class="action" id="garer">Ranger le pont</button>
-      <button id="arreter">Arrêter</button>
-    </div>
   </div>
   <div class="encart">
     <h3>Humain</h3>
@@ -171,7 +192,7 @@ Un trait noir : bobine cerclée. Un cadre brun : bobine emballée, prête à par
 Un point vert : bobine vérifiée par un humain. Une zone hachurée en rouge est fermée : le pont n'y entre pas.
 Sur un poste, une barre montre l'avancement du traitement : la bobine ne change d'état qu'à la fin.
 L'horloge tourne à la vitesse choisie, même quand le pont ne fait rien. Le carré "Garage" est la place de repos du pont.
-Dans le suivi, chaque traitement en cours peut être terminé, prolongé ou mis en anomalie, même pendant que le pont travaille : il avance un mouvement à la fois, et refait son plan si la halle a changé. "Arrêter" interrompt l'opération après le mouvement en cours. Un cadre rouge : bobine en anomalie, qui attend la décision d'un humain. Une croix noire : rebut. Un "2" : déclassée, second choix.
+Dans le suivi, chaque traitement en cours peut être terminé, prolongé ou mis en anomalie, même pendant que le pont travaille : il avance un mouvement à la fois, et refait son plan si la halle a changé. "Arrêter" interrompt l'opération après le mouvement en cours. "Prise manuelle" te donne les commandes du pont : il s'arrête de lui-même devant un obstacle, et les règles de prise et de pose restent celles de l'automatique. Un cadre rouge : bobine en anomalie, qui attend la décision d'un humain. Une croix noire : rebut. Un "2" : déclassée, second choix.
 Quand un humain est dans une zone, un clic sur une de ses bobines permet de la juger, et de revoir une décision déjà prise.
 La zone des rebuts ne reçoit que des bobines au rebut : "Préparer" les y porte.</p>
 <h2>Historique - afficher <select id="ligneshistorique" class="lignes"><option value="0">TOUT</option><option>5</option><option selected>10</option><option>25</option><option>50</option><option>100</option></select> lignes</h2>
@@ -559,7 +580,10 @@ function battre(maintenant) {
     // Elle s'arrête aussi tant qu'un choix est ouvert (anomalie, décision) : on a le temps de choisir.
     const arretee = pause || Boolean(proposer.auChoix);
     if (!arretee) heure += ecoule * VITESSE();
-    if (maintenant - dernierDessin > 200) { dernierDessin = maintenant; dessinerPlan(null); compteurs(); }
+    // En manuel le pont a sa propre allure : à la vitesse de l'horloge il serait impossible à placer.
+    if (manuel) conduire(arretee ? 0 : Math.min(ecoule, 0.1) * Number(el('allure').value));
+    else if (maintenant - dernierDessin > 200) { dernierDessin = maintenant; dessinerPlan(null); }
+    if (maintenant - dernierDessin > 200 || !manuel) { if (manuel) dernierDessin = maintenant; compteurs(); }
     if (!arretee && maintenant - dernierRapport > 1000) { dernierRapport = maintenant; synchroniser(); }
     if (attenteJob && heure >= attenteJob.until) { attenteJob = null; avancer(); }
   }
@@ -927,6 +951,8 @@ async function humainEntre() {
   if (occupe) return;
   occuper(true);
   await synchroniser();
+  // En manuel, le serveur doit savoir où est le pont avant de juger l'entrée.
+  if (manuel) await lire(`/api/manual/at?x=${crochet[0].toFixed(2)}&y=${crochet[1].toFixed(2)}`);
   const rang = Number(el('zonehumain').value);
   const reponse = await lire('/api/human/enter?zone=' + rang);
   if (!reponse.ok) { occuper(false); texte('consigne', reponse.reason); return; }
@@ -1141,6 +1167,173 @@ function image(maintenant) {
   suivant(maintenant);
 }
 
+// --- La prise manuelle du pont --------------------------------------------------
+// En manuel, la page déplace le pont elle-même, à ses vitesses réelles, tant qu'une commande est tenue.
+// "crochet" : la position du crochet, [x, y, z]. "charge" : la bobine qu'il porte, { coil, fromKind, from }.
+// "tenues" : les commandes tenues en ce moment, par un bouton, une touche, et plus tard une manette.
+let manuel = false, crochet = null, charge = null, visee = null, butee = '';
+// "retour" : on quitte le manuel, le crochet rejoint d'abord sa hauteur de repos.
+let retour = false;
+// La hauteur de repos du crochet à vide, celle de l'automatique : posé sur ce qu'il y a dessous, à 1 m si le sol est nu.
+const repos = (x, y) => Math.max(1, hauteurEn(x, y));
+const tenues = new Set();
+const GARDE = 0.2;            // ce qu'on laisse entre la charge et un obstacle, en mètres
+const PRES = 0.5, JUSTE = 0.3; // pour prendre ou poser : à 0,5 m près en plan, à 0,3 m près en hauteur
+
+// La hauteur la plus basse permise au crochet en (x, y) : au-dessus de tout ce que couvre
+// la charge, ou le crochet seul. Au-dessus de la place visée, on descend jusqu'à elle.
+function plancher(x, y, cible) {
+  if (cible) return cible.z;
+  const d = charge ? diametreDe(charge.coil) : 0;
+  const rx = charge ? d / 2 - 0.05 : 0, ry = charge ? plan0.coilWidth / 2 - 0.05 : 0;
+  let h = 0;
+  for (const dx of [-rx, 0, rx]) for (const dy of [-ry, 0, ry]) h = Math.max(h, hauteurEn(x + dx, y + dy));
+  return h + d + (h > 0 ? GARDE : 0);
+}
+
+// La place sous le crochet, à PRES près : une bobine à prendre, ou une place libre où poser la charge.
+// Rend { kind, index, z } où z est la hauteur que doit avoir le crochet, ou null.
+function viser(x, y) {
+  let mieux = null, pres = Infinity;
+  const essayer = (lieu, numero) => {
+    const [cx, cy] = centreDe(lieu);
+    const ecart = Math.max(Math.abs(x - cx), Math.abs(y - cy));
+    if (ecart <= PRES && ecart < pres) { pres = ecart; mieux = { kind: lieu.kind, index: lieu.index, z: sommetDe(lieu, numero) }; }
+  };
+  if (charge) for (const lieu of destinations()) essayer(lieu, charge.coil);
+  else for (const lieu of posees()) essayer(lieu, lieu.numero);
+  return mieux;
+}
+
+// Un pas de conduite : "dt" secondes de simulation. Le pont s'arrête de lui-même devant un obstacle,
+// au bord de la halle, et à l'entrée d'une zone fermée par un humain.
+function conduire(dt) {
+  // La bobine au crochet n'est plus à sa place, même si le serveur l'y inscrit jusqu'à la pose.
+  if (charge) placesDe(charge.fromKind)[charge.from - 1] = 0;
+  const [vx, vy, vz] = plan0.speed;
+  let [x, y, z] = crochet;
+  const mx = (tenues.has('droite') ? 1 : 0) - (tenues.has('gauche') ? 1 : 0);
+  const my = (tenues.has('avant') ? 1 : 0) - (tenues.has('arriere') ? 1 : 0);
+  const mz = (tenues.has('monter') ? 1 : 0) - (tenues.has('descendre') ? 1 : 0);
+  butee = '';
+  if (retour) {
+    // Le crochet va seul à sa hauteur de repos, puis le pont repasse en automatique.
+    const but = repos(x, y), pas = vz * dt;
+    z = Math.abs(z - but) <= pas ? but : z + Math.sign(but - z) * pas;
+    crochet = [x, y, z];
+    dessinerPlan(crochet);
+    texte('pavehauteur', z.toFixed(1) + ' m'); texte('hauteur', z.toFixed(1) + ' m');
+    el('manuelinfo').textContent = 'Le crochet rejoint sa hauteur de repos.';
+    if (z === but) { retour = false; quitterManuel(); }
+    return;
+  }
+  if (dt > 0 && (mx || my)) {
+    const nx = Math.min(plan0.length, Math.max(0, x + mx * vx * dt)), ny = Math.min(plan0.width, Math.max(0, y + my * vy * dt));
+    const ferme = etat.human ? plan0.closable[etat.human.zone] : null;
+    if (ferme && nx >= ferme.x1 && nx <= ferme.x2 && ny >= ferme.y1 && ny <= ferme.y2) butee = `Zone ${ferme.name} fermée : un humain y travaille.`;
+    else if (z + 0.001 < plancher(nx, ny, viser(nx, ny))) butee = 'Obstacle : monte le crochet.';
+    else { x = nx; y = ny; }
+  }
+  visee = viser(x, y);
+  if (dt > 0 && mz) {
+    const bas = plancher(x, y, visee);
+    const nz = Math.min(plan0.top, z + mz * vz * dt);
+    if (nz < bas) { z = Math.max(bas, Math.min(z, bas)); if (mz < 0 && !visee) butee = 'Le crochet ne descend pas plus bas ici.'; }
+    else z = nz;
+  }
+  crochet = [x, y, z];
+  // L'affichage : le pont, la place visée, les boutons.
+  portee = charge ? charge.coil : null;
+  dessinerPlan(crochet);
+  if (visee) {
+    const [cx, cy] = centreDe(visee), pret = Math.abs(z - visee.z) <= JUSTE;
+    ctx.strokeStyle = pret ? '#00a040' : '#f0a000'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(cx * echelle, cy * echelle, 1.6 * echelle, 0, 2 * Math.PI); ctx.stroke();
+  }
+  const pret = Boolean(visee) && Math.abs(z - visee.z) <= JUSTE && !appel;
+  el('manuelprendre').disabled = !pret || Boolean(charge);
+  el('manuelposer').disabled = !pret || !charge;
+  texte('pavehauteur', z.toFixed(1) + ' m');
+  texte('hauteur', z.toFixed(1) + ' m');
+  texte('mouvement', charge ? `manuel, bobine ${charge.coil}` : 'manuel, à vide');
+  el('manuelinfo').textContent = butee || (visee
+    ? `${charge ? 'Pose possible' : 'Bobine'} : ${nomDe(visee)}. ${Math.abs(z - visee.z) <= JUSTE ? 'Crochet à la bonne hauteur.' : `Crochet à ${z.toFixed(1)} m, il faut ${visee.z.toFixed(1)} m.`}`
+    : (charge ? 'Amène la bobine au-dessus d\'une place libre.' : 'Amène le crochet au-dessus d\'une bobine.'));
+}
+
+// Entrer en prise manuelle, ou en sortir. Le pont reste où il est.
+async function basculerManuel() {
+  if (occupe || travail || appel || retour) return;
+  if (manuel) {
+    if (charge) { texte('consigne', 'Le pont porte une bobine : pose-la d\'abord.'); return; }
+    // Avant de rendre la main, le crochet rejoint sa hauteur de repos : c'est de là que l'automatique repart.
+    tenues.clear();
+    retour = true;
+    return;
+  }
+  appel = true;
+  try {
+    const reponse = await lire('/api/manual/on');
+    if (!reponse.ok) { texte('consigne', reponse.reason); return; }
+    etat = reponse.state;
+    entrerManuel(true);
+    texte('consigne', 'Prise manuelle : tu conduis le pont. Les opérations automatiques attendent.');
+  } finally { appel = false; }
+}
+
+// Rend la main à l'automatique, en disant au serveur où le pont s'est arrêté.
+async function quitterManuel() {
+  appel = true;
+  try {
+    const reponse = await lire(`/api/manual/off?x=${crochet[0].toFixed(2)}&y=${crochet[1].toFixed(2)}`);
+    if (!reponse.ok) { texte('consigne', reponse.reason); return; }
+    etat = reponse.state;
+    entrerManuel(false);
+    texte('consigne', 'Le pont est de nouveau en automatique.');
+  } finally { appel = false; }
+}
+
+// Met la page en manuel ou en automatique, d'après l'état du serveur.
+function entrerManuel(oui) {
+  manuel = oui;
+  tenues.clear();
+  el('manuel').classList.toggle('actif', oui);
+  el('manuel').textContent = oui ? 'Quitter le manuel' : 'Prise manuelle';
+  el('pave').style.display = oui ? 'block' : 'none';
+  if (oui) {
+    // Le pont ne bouge pas : il est là où l'automatique l'a laissé, crochet à sa hauteur de repos.
+    crochet = [etat.crane.x, etat.crane.y, repos(etat.crane.x, etat.crane.y)];
+    const pris = etat.manual && etat.manual.hook;
+    charge = pris ? { coil: pris.coil, fromKind: pris.fromKind, from: pris.from } : null;
+    // Une bobine déjà au crochet : on la retrouve juste au-dessus de sa place de départ.
+    if (charge) { const lieu = { kind: charge.fromKind, index: charge.from }; const [cx, cy] = centreDe(lieu); crochet = [cx, cy, sommetDe(lieu, charge.coil)]; }
+  } else { crochet = null; charge = null; visee = null; portee = null; texte('mouvement', '-'); texte('hauteur', '-'); }
+  occuper(false);
+}
+
+// Prendre la bobine visée, ou poser la charge sur la place visée. Le Fortran juge.
+async function saisir() {
+  if (!manuel || appel || retour || !visee || Math.abs(crochet[2] - visee.z) > JUSTE) return;
+  const cible = visee;
+  appel = true;
+  try {
+    await synchroniser();
+    const ou = `kind=${cible.kind}&index=${cible.index}&x=${crochet[0].toFixed(2)}&y=${crochet[1].toFixed(2)}`;
+    const reponse = await lire((charge ? '/api/manual/put?' : '/api/manual/take?') + ou);
+    if (!reponse.ok) { texte('consigne', reponse.reason); return; }
+    if (charge) {
+      texte('consigne', reponse.back ? `Bobine ${charge.coil} reposée à sa place.` : `Bobine ${charge.coil} posée : ${nomDe(cible)}.`);
+      charge = null;
+      etat = reponse.state;
+    } else {
+      etat = reponse.state;
+      charge = { coil: etat.manual.hook.coil, fromKind: cible.kind, from: cible.index };
+      texte('consigne', `Bobine ${charge.coil} prise. Monte le crochet avant de te déplacer.`);
+    }
+    await historique();
+  } finally { appel = false; }
+}
+
 // Le travail du pont, pas à pas. "travail" : une opération est en cours côté serveur.
 // "attenteJob" : le pont attend la fin d'un traitement avant de repartir, { until, coil, post }.
 let travail = false, attenteJob = null;
@@ -1215,7 +1408,8 @@ function ajuster() {
 function occuper(oui) {
   occupe = oui;
   // Pendant un travail du pont, même quand il attend, on ne lance rien d'autre : seul "Arrêter" reste.
-  const pris = oui || travail;
+  const pris = oui || travail || manuel;
+  el('manuel').disabled = oui || travail;
   for (const id of ['decharger', 'preparer', 'charger', 'garer', 'vider']) el(id).disabled = pris;
   el('zonehumain').disabled = oui;
   el('arreter').disabled = !travail;
@@ -1295,6 +1489,30 @@ el('decharger').addEventListener('click', () => operation('/api/unload', 'Calcul
 el('preparer').addEventListener('click', () => operation('/api/prepare', 'Calcul de la préparation...'));
 el('charger').addEventListener('click', () => operation('/api/load', 'Calcul du chargement...'));
 el('garer').addEventListener('click', () => operation('/api/park', 'Calcul du trajet vers le garage...'));
+// La prise manuelle : le bouton, le pavé (une commande dure tant que le bouton est tenu), le clavier.
+el('manuel').addEventListener('click', basculerManuel);
+el('manuelprendre').addEventListener('click', saisir);
+el('manuelposer').addEventListener('click', saisir);
+for (const bouton of document.querySelectorAll('[data-tenir]')) {
+  const tenir = (oui) => { if (oui) tenues.add(bouton.dataset.tenir); else tenues.delete(bouton.dataset.tenir); bouton.classList.toggle('tenu', oui); };
+  bouton.addEventListener('pointerdown', (evenement) => { evenement.preventDefault(); bouton.setPointerCapture(evenement.pointerId); tenir(true); });
+  for (const fin of ['pointerup', 'pointercancel', 'lostpointercapture']) bouton.addEventListener(fin, () => tenir(false));
+}
+// U (up) et D (down) pour le crochet, comme Page précédente et Page suivante.
+const TOUCHES = { ArrowLeft: 'gauche', ArrowRight: 'droite', ArrowUp: 'arriere', ArrowDown: 'avant', PageUp: 'monter', PageDown: 'descendre', u: 'monter', d: 'descendre' };
+const touche = (evenement) => (evenement.key.length === 1 ? evenement.key.toLowerCase() : evenement.key);
+document.addEventListener('keydown', (evenement) => {
+  // Dans une liste ou une case, le clavier garde son rôle habituel.
+  if (!manuel || ['SELECT', 'INPUT', 'TEXTAREA'].includes(evenement.target.tagName)) return;
+  if (evenement.ctrlKey || evenement.altKey || evenement.metaKey) return;      // les raccourcis du navigateur passent
+  const t = touche(evenement);
+  if (TOUCHES[t]) { evenement.preventDefault(); tenues.add(TOUCHES[t]); }
+  // T (take) prend, R (release) pose. Espace fait l'un ou l'autre, selon que le crochet est vide ou chargé.
+  else if (t === ' ' || (t === 't' && !charge) || (t === 'r' && charge)) { evenement.preventDefault(); if (!evenement.repeat) saisir(); }
+});
+document.addEventListener('keyup', (evenement) => { const t = touche(evenement); if (TOUCHES[t]) tenues.delete(TOUCHES[t]); });
+// La fenêtre perd la main : on lâche tout, pour que le pont ne parte pas seul.
+window.addEventListener('blur', () => tenues.clear());
 // Arrêter : le mouvement en cours se termine, les suivants sont abandonnés.
 el('arreter').addEventListener('click', async () => {
   const reponse = await lire('/api/job/stop');
@@ -1417,6 +1635,8 @@ plan.addEventListener('click', async (evenement) => {
     ecouterSuivi();
     // Le pont avait un travail en cours quand la page a été fermée : on le reprend.
     if ((await lire('/api/job')).job) { travail = true; occuper(false); avancer(); }
+    // Le pont était en prise manuelle : on y revient.
+    if (etat.manual) entrerManuel(true);
     dernierBattement = performance.now();
     requestAnimationFrame(battre);
   } catch {

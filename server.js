@@ -140,6 +140,7 @@ const emptyState = () => ({
   // "en cours" ou "terminé" se lit en comparant "end" à l'horloge.
   log: [],
   job: null,            // le travail du pont en cours : voir startJob
+  manual: null,         // la prise manuelle du pont : null, ou { hook } où hook est la bobine au crochet
   // Le sort d'une bobine après une anomalie : absent, ou 'blocked' (en attente de décision),
   // 'scrap' (rebut), 'second' (déclassée).
   flags: {},
@@ -378,6 +379,7 @@ function travel(post) {
 // Lance un travail : calcule son plan, puis fait le premier pas.
 async function startJob(name, extra = []) {
   if (state.job) return { ok: false, reason: 'Le pont travaille déjà. Attends la fin, ou clique "Arrêter".', state };
+  if (state.manual) return { ok: false, reason: 'Le pont est en prise manuelle. Quitte-la d\'abord.', state };
   writeFortranState();
   const plan = await fortran([name, FORTRAN_FILE, ...extra]);
   if (!plan.ok) return { ...plan, state };
@@ -456,6 +458,76 @@ function stopJob() {
   if (!job.moving) return endJob('Opération arrêtée.');
   save();
   return { ok: true, state };
+}
+
+// --- La prise manuelle du pont -------------------------------------------------
+// En manuel, c'est la page qui déplace le pont et dit où il est. Le serveur garde la position,
+// et fait juger chaque prise et chaque pose par le Fortran, avec les mêmes règles qu'en automatique.
+// La bobine au crochet reste inscrite à sa place de départ jusqu'à la pose :
+//   state.manual = { hook: null | { coil, fromKind, from, at } }     "at" : l'heure de la prise
+const LABEL_MANUAL = 'Manuel';
+
+// La page dit où est le pont. Sans position dans l'adresse, ou hors de la halle, le pont ne bouge pas.
+function craneAt(url) {
+  if (!url.searchParams.has('x') || !url.searchParams.has('y')) return;
+  const x = Number(url.searchParams.get('x')), y = Number(url.searchParams.get('y'));
+  if (Number.isFinite(x) && Number.isFinite(y) && x >= 0 && x <= layout.length && y >= 0 && y <= layout.width) state.crane = { x, y };
+}
+
+function manualOn() {
+  if (state.manual) return { ok: true, state };
+  state.manual = { hook: null };
+  save();
+  return { ok: true, state };
+}
+
+function manualOff() {
+  if (!state.manual) return { ok: true, state };
+  if (state.manual.hook) return { ok: false, reason: 'Le pont porte une bobine : pose-la d\'abord.', state };
+  state.manual = null;
+  save();
+  return { ok: true, state };
+}
+
+// Lit la place visée dans l'adresse. Rend null si elle n'existe pas.
+function placeIn(url) {
+  const kind = url.searchParams.get('kind'), index = Number(url.searchParams.get('index'));
+  if (!KINDS.includes(kind) || !Number.isInteger(index) || index < 1 || index > placesOf(kind).length) return null;
+  return { kind, index };
+}
+
+async function manualTake(place) {
+  if (!state.manual) return { ok: false, reason: 'Le pont n\'est pas en prise manuelle.', state };
+  if (state.manual.hook) return { ok: false, reason: 'Le pont porte déjà une bobine.', state };
+  if (!place) return { ok: false, reason: 'Cette place n\'existe pas.', state };
+  writeFortranState();
+  const verdict = await fortran(['check', FORTRAN_FILE, place.kind, String(place.index)]);
+  if (!verdict.ok) return { ...verdict, state };
+  state.manual.hook = { coil: placesOf(place.kind)[place.index - 1], fromKind: place.kind, from: place.index, at: state.clock };
+  save();
+  return { ok: true, state };
+}
+
+async function manualPut(place) {
+  const hook = state.manual && state.manual.hook;
+  if (!hook) return { ok: false, reason: 'Le pont ne porte pas de bobine.', state };
+  if (!place) return { ok: false, reason: 'Cette place n\'existe pas.', state };
+  // Reposée là où elle était : rien ne change.
+  if (place.kind === hook.fromKind && place.index === hook.from) {
+    state.manual.hook = null;
+    save();
+    return { ok: true, state, back: true };
+  }
+  writeFortranState();
+  const verdict = await fortran(['check', FORTRAN_FILE, hook.fromKind, String(hook.from), place.kind, String(place.index)]);
+  if (!verdict.ok) return { ...verdict, state };
+  const crane = { ...state.crane };
+  apply(verdict.moves, LABEL_MANUAL);
+  state.crane = crane;                                  // le pont est là où la page l'a mené
+  history[history.length - 1].seconds = Math.round(state.clock - hook.at);   // la durée réelle, de la prise à la pose
+  state.manual.hook = null;
+  save();
+  return { ok: true, state, move: undefined, put: verdict.moves[0] };
 }
 
 // --- Les traitements pilotés à la main ---------------------------------------
@@ -829,7 +901,7 @@ const server = http.createServer(async (request, response) => {
   }
 
   if (route === '/api/path') {
-    if (state.job) { send(response, 200, { ok: false, reason: 'Le pont travaille. Attends la fin, ou clique "Arrêter".' }); return; }
+    if (state.job || state.manual) { send(response, 200, { ok: false, reason: state.manual ? 'Le pont est en prise manuelle.' : 'Le pont travaille. Attends la fin, ou clique "Arrêter".' }); return; }
     const values = ['x1', 'y1', 'x2', 'y2'].map((name) => Number(url.searchParams.get(name)));
     if (values.some((value) => !Number.isFinite(value))) { send(response, 400, { ok: false, reason: 'Il faut x1, y1, x2, y2.' }); return; }
     writeFortranState();
@@ -850,7 +922,7 @@ const server = http.createServer(async (request, response) => {
   // Les routes qui changent l'état : une seule à la fois.
   const guarded = ['/api/train', '/api/unload', '/api/load', '/api/prepare', '/api/park', '/api/move', '/api/reset', '/api/human/enter', '/api/human/leave',
     '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge', '/api/hall/reload', '/api/hall/default',
-    '/api/job/step', '/api/job/stop', '/api/train/empty', '/api/train/leave', '/api/train/dest', '/api/truck/arrive', '/api/truck/load', '/api/truck/leave', '/api/partners/reload', '/api/partners/default'];
+    '/api/job/step', '/api/job/stop', '/api/manual/on', '/api/manual/off', '/api/manual/at', '/api/manual/take', '/api/manual/put', '/api/train/empty', '/api/train/leave', '/api/train/dest', '/api/truck/arrive', '/api/truck/load', '/api/truck/leave', '/api/partners/reload', '/api/partners/default'];
   if (guarded.includes(route)) {
     if (busy) { send(response, 409, { ok: false, reason: 'Un calcul est deja en cours.' }); return; }
     busy = true;
@@ -861,6 +933,16 @@ const server = http.createServer(async (request, response) => {
       const still = ['/api/human/enter', '/api/human/leave'];
       if (state.job && !always.includes(route) && !(still.includes(route) && !state.job.moving)) {
         send(response, 200, { ok: false, reason: state.job.moving ? 'Le pont est en mouvement. Attends qu\'il s\'arrête.' : 'Le pont travaille. Attends la fin, ou clique "Arrêter".', state });
+      } else if (state.manual && !always.includes(route) && !still.includes(route) && !route.startsWith('/api/manual/')) {
+        // En prise manuelle, mêmes exceptions : les traitements, le jugement, l'humain, et les commandes manuelles.
+        send(response, 200, { ok: false, reason: 'Le pont est en prise manuelle. Quitte-la d\'abord.', state });
+      } else if (route.startsWith('/api/manual/')) {
+        craneAt(url);
+        if (route === '/api/manual/on') send(response, 200, manualOn());
+        else if (route === '/api/manual/off') send(response, 200, manualOff());
+        else if (route === '/api/manual/take') send(response, 200, await manualTake(placeIn(url)));
+        else if (route === '/api/manual/put') send(response, 200, await manualPut(placeIn(url)));
+        else { save(); send(response, 200, { ok: true }); }
       } else if (route === '/api/job/step') {
         send(response, 200, await step());
       } else if (route === '/api/job/stop') {
