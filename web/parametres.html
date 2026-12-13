@@ -4,8 +4,14 @@
 <meta charset="utf-8">
 <title>FoLoSo - paramètres</title>
 <style>
-  body { margin: 0; padding: 18px 20px; background: #1c1c1c; color: #e8e8e8; font: 14px Arial, sans-serif; }
-  h1 { font-size: 18px; margin: 0 0 4px; }
+  body { margin: 0; padding: 0 20px 18px; background: #1c1c1c; color: #e8e8e8; font: 14px Arial, sans-serif; }
+  .menu { display: flex; gap: 6px 22px; align-items: center; flex-wrap: wrap; margin: 0 -20px 12px; padding: 10px 20px; background: #262626; border-bottom: 1px solid #555; }
+  .menu h1 { font-size: 18px; margin: 0 14px 0 0; }
+  .menu a { color: #b0b0b0; text-decoration: none; padding: 4px 2px; border-bottom: 2px solid transparent; }
+  .menu a:hover { color: #fff; }
+  .menu a.ici { color: #f0a000; border-bottom-color: #f0a000; }
+  table, pre { max-width: 100%; }
+  .large { overflow-x: auto; }
   h2 { font-size: 15px; margin: 22px 0 4px; }
   p { margin: 4px 0 10px; color: #b0b0b0; max-width: 760px; }
   a { color: #f0a000; }
@@ -23,9 +29,12 @@
 </style>
 </head>
 <body>
-<h1>FoLoSo - paramètres</h1>
-<p><a href="/">Retour à la halle</a></p>
-<h2 style="font-size:17px;border-top:1px solid #555;padding-top:14px">Les traitements</h2>
+<div class="menu">
+  <h1>FoLoSo</h1>
+  <a href="/">Halle</a>
+  <a href="/parametres" class="ici">Paramètres</a>
+</div>
+<h2 style="font-size:17px">Les traitements</h2>
 <p id="message">Chargement...</p>
 
 <h2>A. Durée de base, en secondes</h2>
@@ -76,7 +85,7 @@ Si le nombre de places change, la halle repart vide.</p>
   <tbody id="autres"></tbody>
 </table>
 <h2>Le fichier</h2>
-<pre id="textehalle" style="background:#111;border:1px solid #555;padding:10px;max-width:900px;overflow:auto;color:#cfcfcf"></pre>
+<pre id="textehalle" style="background:#111;border:1px solid #555;padding:10px;max-width:900px;box-sizing:border-box;overflow:auto;color:#cfcfcf"></pre>
 
 <script>
 'use strict';
