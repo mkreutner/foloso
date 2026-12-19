@@ -4,6 +4,7 @@
 !   pont unload <état>                   décharge le train dans la halle
 !   pont load <état>                     charge le train depuis la halle
 !   pont prepare <état>                  cerclage puis emballage des plus anciennes bobines brutes
+!   pont clear <état>                    porte les bobines tombées du pont en zone des rebuts
 !   pont move <état> <de> n <vers> m [d] une bobine choisie : de et vers valent wagon, cradle, saddle ou post ;
 !                                        d, facultatif, impose la durée du traitement en secondes
 !   pont config                          les réglages lus dans le fichier de configuration, en JSON
@@ -18,7 +19,8 @@ program pont
   use site, only: load_site, hall_length, hall_width, hall_top, cell_step, empty_margin, speed => crane_speed
   use hall, only: hall_t
   use stock, only: stock_t, is_place
-  use planner, only: plan_check, plan_unload, plan_load, plan_truck, plan_prepare, plan_move, plan_single, plan_park, print_layout
+  use planner, only: plan_check, plan_fall, plan_unload, plan_load, plan_truck, plan_prepare, plan_clear, plan_move, plan_single, &
+                     plan_park, print_layout
   use partners, only: load_partners, print_partners
   use json, only: print_error
   use config, only: load_config, print_config
@@ -29,7 +31,8 @@ program pont
   character(32)  :: mode
   character(512) :: file
   character(16)  :: from_kind, to_kind
-  integer  :: from, to, spot, status
+  integer  :: from, to, spot, status, fallen
+  real(dp) :: fall_x, fall_y
   character(64) :: word
   real(dp) :: values(4), duration
   logical  :: ok
@@ -73,8 +76,8 @@ program pont
   end if
 
   if (command_argument_count() < 2) then
-    call print_error('Usage : pont layout | config | partners | unload <etat> | prepare <etat> | load <etat> ' &
-      //'| truck <etat> n | check <etat> ... | move <etat> ... | path <etat> ...')
+    call print_error('Usage : pont layout | config | partners | unload <etat> | prepare <etat> | clear <etat> | load <etat> ' &
+      //'| truck <etat> n | check <etat> ... | fall <etat> ... | move <etat> ... | path <etat> ...')
     stop
   end if
   call get_command_argument(2, file)
@@ -101,6 +104,26 @@ program pont
     else
       call print_error('Il faut : truck <etat> n, ou n est le numero de la place de camion.')
     end if
+  case ('fall')
+    ! fall <etat> taille x y : une bobine de cette taille tombe du pont en (x, y).
+    status = 1
+    if (command_argument_count() >= 5) then
+      call get_command_argument(3, word)
+      read (word, *, iostat=status) fallen
+      if (status == 0) then
+        call get_command_argument(4, word)
+        read (word, *, iostat=status) fall_x
+      end if
+      if (status == 0) then
+        call get_command_argument(5, word)
+        read (word, *, iostat=status) fall_y
+      end if
+    end if
+    if (status == 0) then
+      call plan_fall(st, fallen, fall_x, fall_y)
+    else
+      call print_error('Il faut : fall <etat> taille x y.')
+    end if
   case ('check')
     ! check <etat> <place> n            : peut-on prendre la bobine de cette place ?
     ! check <etat> <place> n <place> m  : la prendre et la poser là, tout de suite.
@@ -122,10 +145,12 @@ program pont
     if (status == 0 .and. is_place(trim(from_kind), from)) then
       call plan_check(st, trim(from_kind), from, trim(to_kind), to)
     else
-      call print_error('Il faut : check <etat> <place> n [<place> m]. Places : wagon, truck, cradle, saddle, post.')
+      call print_error('Il faut : check <etat> <place> n [<place> m]. Places : wagon, truck, cradle, saddle, post, floor.')
     end if
   case ('prepare')
     call plan_prepare(h, st, speed)
+  case ('clear')
+    call plan_clear(h, st, speed)
   case ('park')
     call plan_park(h, st, speed)
   case ('move')
@@ -133,7 +158,7 @@ program pont
     if (ok) then
       call plan_move(h, st, speed, trim(from_kind), from, trim(to_kind), to, duration)
     else
-      call print_error('Il faut : move <etat> <place> n <place> m [duree]. Places : wagon, truck, cradle, saddle, post.')
+      call print_error('Il faut : move <etat> <place> n <place> m [duree]. Places : wagon, truck, cradle, saddle, post, floor.')
     end if
   case ('path')
     call read_numbers(values, ok)
@@ -183,7 +208,8 @@ contains
   pure function is_kind(word) result(yes)
     character(*), intent(in) :: word
     logical :: yes
-    yes = word == 'wagon' .or. word == 'truck' .or. word == 'cradle' .or. word == 'saddle' .or. word == 'post'
+    yes = word == 'wagon' .or. word == 'truck' .or. word == 'cradle' .or. word == 'saddle' .or. word == 'post' &
+          .or. word == 'floor'
   end function is_kind
 
   subroutine read_numbers(values, ok)

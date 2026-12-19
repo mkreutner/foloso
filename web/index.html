@@ -90,6 +90,10 @@
   #suivi > div, #surveiller > div { border-bottom: 1px solid #3a3a3a; padding: 4px 0; }
   #choix { display: none; border-color: #f0a000; }
   #choix button { display: block; width: 100%; text-align: left; margin: 4px 0; padding: 5px 8px; }
+#haut { position: fixed; right: 18px; bottom: 18px; width: 44px; height: 44px; border-radius: 50%; padding: 0;
+  font-size: 22px; line-height: 1; z-index: 50; display: none; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); }
+#haut.visible { display: block; }
+body { padding-bottom: 70px; }              /* la place du bouton de remontée, pour ne rien cacher en bas */
 </style>
 </head>
 <body>
@@ -128,6 +132,7 @@
       <button id="arreter">Arrêter</button>
       <button id="manuel">Prise manuelle</button>
       <button id="incident">Incident</button>
+      <button class="action" id="debarrasser" title="Porte les bobines tombées en zone des rebuts, et rien d'autre">Débarrasser la bobine tombée</button>
     </div>
     <div id="pave" style="display:none;margin-top:10px">
       <!-- Le pavé est disposé comme la manette : la croix à gauche, les quatre boutons ronds en losange à droite. -->
@@ -229,7 +234,7 @@ Un trait noir : bobine cerclée. Un cadre brun : bobine emballée, prête à par
 Un point vert : bobine vérifiée par un humain. Une zone hachurée en rouge est fermée : le pont n'y entre pas.
 Sur un poste, une barre montre l'avancement du traitement : la bobine ne change d'état qu'à la fin.
 L'horloge tourne à la vitesse choisie, même quand le pont ne fait rien. Le carré "Garage" est la place de repos du pont.
-Le bouton "Incident" déclenche une panne électrique du pont : il se fige, charge suspendue, pendant que l'horloge et les traitements continuent. Dans le suivi, chaque traitement en cours peut être terminé, prolongé ou mis en anomalie, même pendant que le pont travaille : il avance un mouvement à la fois, et refait son plan si la halle a changé. "Arrêter" interrompt l'opération après le mouvement en cours. "Prise manuelle" te donne les commandes du pont, au pavé, au clavier ou à la manette de jeu : il s'arrête de lui-même devant un obstacle, et les règles de prise et de pose restent celles de l'automatique. Un cadre rouge : bobine en anomalie, qui attend la décision d'un humain. Une croix noire : rebut. Un "2" : déclassée, second choix.
+Le bouton "Incident" déclenche une panne électrique du pont (il se fige, charge suspendue, pendant que l'horloge et les traitements continuent) ou la chute de sa charge : la bobine, barrée d'une croix rouge, reste où elle tombe, devient un rebut et un obstacle. Le bouton "Débarrasser la bobine tombée" la porte aux rebuts, et rien d'autre ; tant qu'elle est au sol, "Préparer" est refusé. Dans le suivi, chaque traitement en cours peut être terminé, prolongé ou mis en anomalie, même pendant que le pont travaille : il avance un mouvement à la fois, et refait son plan si la halle a changé. "Arrêter" interrompt l'opération après le mouvement en cours. "Prise manuelle" te donne les commandes du pont, au pavé, au clavier ou à la manette de jeu : il s'arrête de lui-même devant un obstacle, et les règles de prise et de pose restent celles de l'automatique. Un cadre rouge : bobine en anomalie, qui attend la décision d'un humain. Une croix noire : rebut. Un "2" : déclassée, second choix.
 Quand un humain est dans une zone, un clic sur une de ses bobines permet de la juger, et de revoir une décision déjà prise.
 La zone des rebuts ne reçoit que des bobines au rebut : "Préparer" les y porte.</p>
 <h2>Historique - afficher <select id="ligneshistorique" class="lignes"><option value="0">TOUT</option><option>5</option><option selected>10</option><option>25</option><option>50</option><option>100</option></select> lignes</h2>
@@ -240,6 +245,7 @@ La zone des rebuts ne reçoit que des bobines au rebut : "Préparer" les y porte
 </table>
 </div>
 </div>
+<button id="haut" class="action" title="Remonter en haut de la page" aria-label="Remonter en haut de la page">&uarr;</button>
 <script>
 const plan = document.getElementById('plan');
 const profil = document.getElementById('profil');
@@ -294,8 +300,9 @@ const NOMS_TAILLES = ['', 'petites', 'moyennes', 'grosses'];
 // Une place est un wagon, un berceau (cradle, au sol), un creux (saddle, au-dessus, entre deux berceaux)
 // ou un poste de cerclage ou d'emballage (post, au sol).
 // Sur le train et sur un camion, la place est une berce : un wagon ou un camion en porte plusieurs.
-const placesDe = (kind) => ({ wagon: etat.wagons, truck: etat.truckBerths || [], cradle: etat.cradles, saddle: etat.saddles, post: etat.posts }[kind]);
-const planDe = (kind) => ({ wagon: plan0.wagons, truck: plan0.truckBerths, cradle: plan0.cradles, saddle: plan0.saddles, post: plan0.posts }[kind]);
+// 'floor' : une bobine tombée du pont. Elle n'a pas de place prévue : sa position est dans l'état.
+const placesDe = (kind) => ({ wagon: etat.wagons, truck: etat.truckBerths || [], cradle: etat.cradles, saddle: etat.saddles, post: etat.posts, floor: etat.floor || [] }[kind]);
+const planDe = (kind) => (kind === 'floor' ? (etat.floorAt || []).map((spot) => [spot.x, spot.y]) : { wagon: plan0.wagons, truck: plan0.truckBerths, cradle: plan0.cradles, saddle: plan0.saddles, post: plan0.posts }[kind]);
 // Le camion présent sur la place qui porte cette berce : le nom de son partenaire, ou rien.
 const camionDe = (berce) => (etat.trucks || [])[plan0.truckBerths[berce - 1][2] - 1];
 // Une berce de wagon ou de camion : une place hors de la halle, où l'humain ne va pas.
@@ -317,6 +324,7 @@ const gaucheDe = (creux) => gauches[creux];
 function sommetDe(lieu, numero) {
   const d = diametreDe(numero);
   if (lieu.kind === 'wagon') return plan0.wagonHeight + d;
+  if (lieu.kind === 'floor') return etat.floorAt[lieu.index - 1].base + d;
   if (lieu.kind === 'truck') return plan0.truckHeight + d;
   if (lieu.kind === 'cradle' || lieu.kind === 'post') return d;
   // Dans un creux : trois cercles qui se touchent.
@@ -326,7 +334,8 @@ function sommetDe(lieu, numero) {
 
 // Toutes les bobines posées, avec leur place. Les creux d'abord : ce sont elles qu'on voit du dessus.
 function* posees() {
-  for (const kind of ['saddle', 'cradle', 'post', 'wagon', 'truck']) {
+  // Les bobines tombées d'abord : elles sont par-dessus tout le reste.
+  for (const kind of ['floor', 'saddle', 'cradle', 'post', 'wagon', 'truck']) {
     if (kind === 'wagon' && !etat.train) continue;
     const places = placesDe(kind);
     for (let n = 0; n < places.length; n++) if (places[n] && bobineDe({ kind, index: n + 1 })) yield { kind, index: n + 1, numero: places[n] };
@@ -487,6 +496,15 @@ function dessinerPlan(crochet) {
   etat.cradles.forEach((b, n) => { if (b) bobine(ctx, plan0.cradles[n][0], plan0.cradles[n][1], b); });
   etat.posts.forEach((b, n) => { if (b) bobine(ctx, plan0.posts[n][0], plan0.posts[n][1], b); });
   etat.saddles.forEach((b, n) => { if (b) bobine(ctx, plan0.saddles[n][0], plan0.saddles[n][1], b, true); });
+  // Les bobines tombées du pont, par-dessus le reste, barrées d'une croix rouge.
+  (etat.floor || []).forEach((b, n) => {
+    if (!b) return;
+    const { x, y } = etat.floorAt[n], l = diametreDe(b) * echelle / 2, h = plan0.coilWidth * echelle / 2;
+    bobine(ctx, x, y, b, true);
+    ctx.strokeStyle = '#d21e1e'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(x * echelle - l, y * echelle - h); ctx.lineTo(x * echelle + l, y * echelle + h);
+    ctx.moveTo(x * echelle + l, y * echelle - h); ctx.lineTo(x * echelle - l, y * echelle + h); ctx.stroke();
+  });
   // Le train.
   // Une berce vide : un cadre clair sur le plancher du wagon ou du camion.
   const berce = (x, y) => {
@@ -707,7 +725,7 @@ function surveiller() {
   const lignes = [];
   for (const lieu of posees()) {
     const dossier = (etat.cases || {})[lieu.numero];
-    if (!dossier || surVehicule(lieu)) continue;
+    if (!dossier || surVehicule(lieu) || lieu.kind === 'floor') continue;
     const sort = dossier.decision ? NOMS_SORTS[dossier.decision] : 'en attente de décision';
     const actif = humainPres(lieu) && !appel;
     lignes.push(`<div class="${dossier.decision ? '' : 'alerte'}">bob. ${lieu.numero} - ${libelle(plan0.anomalyTypes, dossier.anomaly)} - ${sort}<div>${nomDe(lieu)}</div>`
@@ -803,6 +821,7 @@ const NOMS_POSTES = { strapping: 'cerclage', packing: 'emballage', check: 'véri
 
 // Le nom d'une place : "zone G1, rangée 2, berceau 7", "cerclage, poste 2", "wagon 3".
 function nomDe(lieu) {
+  if (lieu.kind === 'floor') return 'au sol, là où elle est tombée';
   if (lieu.kind === 'wagon') return `wagon ${plan0.wagons[lieu.index - 1][2]}, berce ${((lieu.index - 1) % plan0.wagonCradles) + 1}`;
   if (lieu.kind === 'truck') return `camion ${plan0.trucks[plan0.truckBerths[lieu.index - 1][2] - 1].name}, berce ${((lieu.index - 1) % plan0.truckCradles) + 1}`;
   if (lieu.kind === 'post') {
@@ -856,6 +875,7 @@ function decrire(x, y) {
     const origine = (etat.origin || {})[n], destinataire = (etat.dest || {})[n];
     if (origine) lignes.push(`vient de : ${origine}`);
     if (destinataire) lignes.push(`part chez : ${destinataire} (${parOu(destinataire)})`);
+    if (lieu.kind === 'floor') lignes.push('TOMBÉE DU PONT : à ramasser, le bouton "Débarrasser la bobine tombée" la porte aux rebuts');
     const sort = etat.flags && etat.flags[n];
     if (sort === 'blocked') lignes.push('EN ANOMALIE : attend la décision d\'un humain', 'le pont ne peut pas la prendre');
     if (sort === 'scrap') lignes.push('REBUT : plus de traitement, ne part que par le camion de l\'aciérie');
@@ -1174,8 +1194,39 @@ function camions() {
 function finPanne() { commander('/api/breakdown/over', 'Le pont est remis en marche.'); }
 
 // Les incidents qu'on peut déclencher à la main sur le pont.
-const INCIDENTS = [{ key: 'breakdown', label: 'Panne électrique', effect: 'le pont se fige, la charge reste suspendue' }];
-const DIT_INCIDENT = { breakdown: 'Panne électrique ! Le pont est arrêté, la charge reste suspendue.' };
+const INCIDENTS = [{ key: 'breakdown', label: 'Panne électrique', effect: 'le pont se fige, la charge reste suspendue' },
+  { key: 'drop', label: 'Chute de la charge', effect: 'la bobine tombe là où est le pont : un rebut à ramasser' }];
+// Le pont porte-t-il une bobine en ce moment ? Sans elle, pas de chute possible.
+const pontCharge = () => (manuel ? Boolean(charge) : Boolean(courant && courant.pris && courant.coil));
+
+// Déclenche un incident du pont. "cause" : manual (le bouton) ou random (le hasard).
+async function declencher(kind, cause) {
+  if (kind === 'breakdown') { commander('/api/incident?kind=breakdown&cause=' + cause, 'Panne électrique ! Le pont est arrêté, la charge reste suspendue.'); return; }
+  // La chute : la page dit où est le crochet, c'est là que la bobine tombe.
+  if (appel || !pontCharge()) return;
+  const ici = manuel ? crochet : positionA(courant.t);
+  appel = true;
+  try {
+    await synchroniser();
+    const reponse = await lire(`/api/incident?kind=drop&cause=${cause}&x=${ici[0].toFixed(2)}&y=${ici[1].toFixed(2)}`);
+    if (!reponse.ok) { texte('consigne', reponse.reason); return; }
+    etat = reponse.state;
+    if (manuel) charge = null;
+    else {
+      // En automatique, le mouvement et l'opération s'arrêtent là.
+      courant = null; file = []; travail = false; attenteJob = null; portee = null;
+      heure = Math.max(heure, etat.clock);
+      occuper(false);
+      dessinerPlan(null); dessinerProfil(null);
+      texte('mouvement', 'interrompu par la chute'); texte('hauteur', '-'); texte('temps', '-');
+    }
+    compteurs();
+    await historique();
+    texte('consigne', `La bobine ${reponse.dropped} est tombée ! `
+      + (reponse.hit.length > 0 ? `Elle a heurté ${reponse.hit.length === 1 ? 'la bobine ' : 'les bobines '}${reponse.hit.join(', ')}. ` : '')
+      + 'C\'est un rebut : le bouton "Débarrasser la bobine tombée" la porte aux rebuts.');
+  } finally { appel = false; }
+}
 
 function compteurs() {
   // Un incident se déclenche pendant un mouvement du pont, ou en prise manuelle, et pas pendant une panne.
@@ -1238,7 +1289,7 @@ function image(maintenant) {
   // Le hasard avait prévu une panne pendant ce mouvement : elle arrive.
   if (courant.incident && !courant.incident.fait && !etat.breakdown && heure >= courant.incident.at && !appel) {
     courant.incident.fait = true;
-    commander('/api/incident?kind=' + courant.incident.kind + '&cause=random', 'Panne électrique ! Le pont est arrêté, la charge reste suspendue.');
+    declencher(courant.incident.kind, 'random');
   }
   // Le pont attend au-dessus d'un poste que le traitement finisse.
   const attend = courant.wait > 0 && t >= courant.pickTime - courant.wait && t < courant.pickTime;
@@ -1574,6 +1625,8 @@ function occuper(oui) {
   const pris = oui || travail || manuel;
   el('manuel').disabled = oui || travail;
   for (const id of ['decharger', 'preparer', 'charger', 'garer', 'vider']) el(id).disabled = pris;
+  // "Débarrasser" ne sert que s'il y a une bobine au sol.
+  el('debarrasser').disabled = pris || !(etat && (etat.floor || []).some((b) => b));
   el('zonehumain').disabled = oui;
   el('arreter').disabled = !travail;
   // Un seul humain à la fois : il entre s'il n'y en a pas, il sort s'il y en a un.
@@ -1650,6 +1703,7 @@ el('camionpart').addEventListener('click', () => operation('/api/truck/leave?spo
 el('placecamion').addEventListener('change', () => occuper(occupe));
 el('decharger').addEventListener('click', () => operation('/api/unload', 'Calcul du déchargement...'));
 el('preparer').addEventListener('click', () => operation('/api/prepare', 'Calcul de la préparation...'));
+el('debarrasser').addEventListener('click', () => operation('/api/clear', 'Calcul du débarras...'));
 el('charger').addEventListener('click', () => operation('/api/load', 'Calcul du chargement...'));
 el('garer').addEventListener('click', () => operation('/api/park', 'Calcul du trajet vers le garage...'));
 // Régler la date et l'heure de l'horloge : celles du champ, ou celles de maintenant.
@@ -1698,8 +1752,9 @@ document.addEventListener('keyup', (evenement) => { const t = touche(evenement);
 // La fenêtre perd la main : on lâche tout, pour que le pont ne parte pas seul.
 window.addEventListener('blur', () => tenues.clear());
 // Incident : le choix s'ouvre, l'horloge et le pont se figent le temps de choisir.
-el('incident').addEventListener('click', () => proposer('Incident sur le pont', INCIDENTS,
-  (cle) => commander('/api/incident?kind=' + cle, DIT_INCIDENT[cle])));
+// La chute n'est proposée que si le pont porte une bobine.
+el('incident').addEventListener('click', () => proposer('Incident sur le pont', INCIDENTS.filter((i) => i.key !== 'drop' || pontCharge()),
+  (cle) => declencher(cle, 'manual')));
 // Arrêter : le mouvement en cours se termine, les suivants sont abandonnés.
 el('arreter').addEventListener('click', async () => {
   const reponse = await lire('/api/job/stop');
@@ -1834,6 +1889,14 @@ plan.addEventListener('click', async (evenement) => {
     texte('consigne', 'Le serveur ne répond pas.');
   }
 })();
+// Le bouton de remontée : il n'apparaît qu'une fois la page descendue.
+{
+  const haut = document.getElementById('haut');
+  const montrer = () => haut.classList.toggle('visible', window.scrollY > 300);
+  window.addEventListener('scroll', montrer, { passive: true });
+  haut.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+  montrer();
+}
 </script>
 </body>
 </html>

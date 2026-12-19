@@ -5,6 +5,8 @@
 !   truck   une berce d'un camion, quand il y en a un sur sa place ;
 !   cradle  un berceau, au SOL ;
 !   saddle  un creux, au SOL+1 : la bobine repose sur les deux bobines voisines du dessous ;
+!   floor   une bobine tombée du pont : elle reste là où elle est tombée, hors de toute place prévue.
+!           On peut la reprendre, jamais en poser une par terre ;
 !   post    un poste de cerclage ou d'emballage, au sol.
 !
 ! Les zones sont décrites dans le fichier de la halle (voir site.f90). Les berceaux sont numérotés zone par zone,
@@ -26,6 +28,8 @@
 !   ensuite  : le nombre de destinations connues, puis pour chacune le numéro de la bobine
 !              et le rang de son destinataire dans la liste des partenaires
 !   ensuite  : les destinataires du train : -1 s'il les prend tous, sinon leur nombre, puis leurs rangs
+!   ensuite  : le nombre de bobines tombées, puis pour chacune : la bobine, x, y, et la hauteur
+!              de ce sur quoi elle repose (0 si elle est sur le sol nu)
 ! Les lignes des camions n'existent que si la halle a des places de camion.
 ! Une bobine s'écrit numéro x 1000 + sort x 100 + état x 10 + taille :
 ! 12013 est la bobine 12, sans anomalie, cerclée, de taille 3.
@@ -45,6 +49,7 @@ module stock
   public :: saddle_zone, saddle_row, saddle_column, saddle_x, saddle_y, saddle_left
   public :: wagon_x, wagon_y, wagon_body_x, wagon_of, zone_pitch, is_place, place_xy, rest_top
   public :: truck_x, truck_y, truck_body_x, truck_body_y, truck_of
+  public :: floor_count, overlap
 
   type :: stock_t
     logical  :: train = .false.
@@ -64,6 +69,8 @@ module stock
     ! sinon il ne prend que celles des partenaires dont le rang est dans "train_dest".
     logical :: train_open = .true.
     integer, allocatable :: train_dest(:)
+    ! Les bobines tombées. Leurs positions sont dans les tableaux du module, plus bas.
+    integer, allocatable :: floor(:)
   contains
     procedure :: reset
     procedure :: read_file
@@ -77,7 +84,28 @@ module stock
     procedure :: put
   end type stock_t
 
+  ! Où sont les bobines tombées : x, y, et la hauteur de ce sur quoi chacune repose.
+  ! Ces tableaux sont au niveau du module, et non dans stock_t, pour que les fonctions de
+  ! géométrie (place_xy, rest_top), qui ne reçoivent pas le stock, sachent où elles sont.
+  ! "protected" : le reste du programme les lit, seule la lecture de l'état les change.
+  real(dp), allocatable, public, protected :: floor_x(:), floor_y(:), floor_base(:)
+
 contains
+
+  ! Le nombre de bobines tombées inscrites dans l'état. Une ligne dont la bobine vaut 0 compte :
+  ! c'est une bobine déjà ramassée.
+  pure function floor_count() result(n)
+    integer :: n
+    n = 0
+    if (allocated(floor_x)) n = size(floor_x)
+  end function floor_count
+
+  ! Deux bobines couchées, de diamètres d1 et d2, se recouvrent-elles vues de dessus ?
+  pure function overlap(x1, y1, d1, x2, y2, d2) result(yes)
+    real(dp), intent(in) :: x1, y1, d1, x2, y2, d2
+    logical :: yes
+    yes = abs(x1 - x2) < (d1 + d2)/2 .and. abs(y1 - y2) < coil_width
+  end function overlap
 
   ! --- Les bobines ----------------------------------------------------------
 
@@ -320,6 +348,8 @@ contains
       yes = index >= 1 .and. index <= saddle_count
     case ('post')
       yes = index >= 1 .and. index <= post_count
+    case ('floor')
+      yes = index >= 1 .and. index <= floor_count()
     case default
       yes = .false.
     end select
@@ -344,6 +374,9 @@ contains
     case ('post')
       x = posts(index)%x
       y = posts(index)%y
+    case ('floor')
+      x = floor_x(index)
+      y = floor_y(index)
     case default
       x = saddle_x(index)
       y = saddle_y(index)
@@ -360,10 +393,13 @@ contains
     self%train = .false.
     ! "allocate" donne aux listes la taille voulue par la halle ; "source" les remplit.
     if (allocated(self%wagon)) deallocate (self%wagon, self%cradle, self%saddle, self%post, self%post_ready, &
-                                           self%truck_here, self%truck, self%dest_coil, self%dest_partner, self%train_dest)
+                                           self%truck_here, self%truck, self%dest_coil, self%dest_partner, &
+                                           self%train_dest, self%floor)
     allocate (self%wagon(berth_count), self%cradle(cradle_count), self%saddle(saddle_count), self%post(post_count), source=0)
     allocate (self%truck_here(truck_count), self%truck(truck_berth_count), source=0)
-    allocate (self%dest_coil(0), self%dest_partner(0), self%train_dest(0))
+    allocate (self%dest_coil(0), self%dest_partner(0), self%train_dest(0), self%floor(0))
+    if (allocated(floor_x)) deallocate (floor_x, floor_y, floor_base)
+    allocate (floor_x(0), floor_y(0), floor_base(0))
     self%train_open = .true.
     allocate (self%post_ready(post_count), source=0.0_dp)
     self%closed_count = 0
@@ -377,6 +413,7 @@ contains
     logical, intent(out) :: ok
     integer :: unit, status, present, extra, count, n
     integer, allocatable :: pairs(:, :)
+    real(dp), allocatable :: fallen(:, :)
 
     ok = .false.
     call self%reset()
@@ -433,6 +470,21 @@ contains
           allocate (self%train_dest(count))
           if (count > 0) read (unit, *, iostat=extra) self%train_dest
           if (extra /= 0) self%train_open = .true.
+        end if
+      end if
+      ! Les bobines tombées : la bobine, x, y, la hauteur de ce qui est dessous.
+      if (extra == 0) then
+        read (unit, *, iostat=extra) count
+        if (extra == 0 .and. count > 0) then
+          allocate (fallen(4, count))
+          read (unit, *, iostat=extra) fallen
+          if (extra == 0) then
+            ! "nint" arrondit un réel à l'entier le plus proche.
+            self%floor = nint(fallen(1, :))
+            floor_x = fallen(2, :)
+            floor_y = fallen(3, :)
+            floor_base = fallen(4, :)
+          end if
         end if
       end if
       ! Un rang de partenaire qui n'existe pas vaut "pas de camion".
@@ -492,8 +544,29 @@ contains
       code = self%saddle(index)
     case ('post')
       code = self%post(index)
+    case ('floor')
+      code = self%floor(index)
     end select
   end function coil_at
+
+  ! Une bobine tombée recouvre-t-elle cette place, pour une bobine de diamètre "d" qui y serait ?
+  pure function littered(self, kind, index, d) result(yes)
+    class(stock_t), intent(in) :: self
+    character(*), intent(in)   :: kind
+    integer, intent(in)        :: index
+    real(dp), intent(in)       :: d
+    logical  :: yes
+    real(dp) :: x, y
+    integer  :: n
+
+    yes = .false.
+    if (kind == 'floor') return
+    call place_xy(kind, index, x, y)
+    do n = 1, floor_count()
+      if (self%floor(n) == 0) cycle
+      if (overlap(x, y, d, floor_x(n), floor_y(n), diameter_of(self%floor(n)))) yes = .true.
+    end do
+  end function littered
 
   ! Le rang du destinataire de la bobine "code" dans la liste des partenaires, 0 s'il n'est pas connu.
   pure function destination(self, code) result(p)
@@ -529,6 +602,10 @@ contains
       reason = 'Bobine en anomalie : un humain doit decider de son sort.'
       return
     end if
+    if (littered(self, kind, index, diameter_of(self%coil_at(kind, index)))) then
+      reason = 'Une bobine tombee est posee dessus : il faut d''abord la ramasser.'
+      return
+    end if
     if (kind /= 'cradle') return
     ! Une bobine du SOL ne se prend pas si elle en porte une : creux de gauche ou creux de droite.
     call locate(index, 0, z, r, c)
@@ -555,6 +632,14 @@ contains
     end if
     if (place_closed(self, kind, index)) then
       reason = 'Zone fermee : un humain y travaille.'
+      return
+    end if
+    if (kind == 'floor') then
+      reason = 'On ne pose pas une bobine par terre.'
+      return
+    end if
+    if (littered(self, kind, index, diameter_of(code))) then
+      reason = 'Une bobine tombee encombre cette place : il faut d''abord la ramasser.'
       return
     end if
     select case (kind)
@@ -642,6 +727,8 @@ contains
     case ('post')
       self%post(index) = 0
       self%post_ready(index) = 0.0_dp
+    case ('floor')
+      self%floor(index) = 0
     end select
   end subroutine take
 
@@ -696,6 +783,8 @@ contains
       z = wagon_height + diameter_of(code)
     case ('truck')
       z = truck_height + diameter_of(code)
+    case ('floor')
+      z = floor_base(index) + diameter_of(code)
     case ('cradle', 'post')
       z = diameter_of(code)
     case default
@@ -732,6 +821,11 @@ contains
     end do
     do i = 1, self%closed_count
       call h%block_area(self%closed(1, i), self%closed(2, i), self%closed(3, i), self%closed(4, i))
+    end do
+    ! Les bobines tombées : chacune repose sur ce qu'il y avait dessous.
+    do i = 1, floor_count()
+      code = self%floor(i)
+      if (code /= 0) call h%raise_block(floor_x(i), floor_y(i), diameter_of(code), coil_width, floor_base(i) + diameter_of(code))
     end do
     ! Un camion présent : son plateau, puis ses bobines.
     do t = 1, truck_count

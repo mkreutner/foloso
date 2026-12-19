@@ -11,10 +11,12 @@ module planner
   use json, only: num
   implicit none
   private
-  public :: plan_check, plan_unload, plan_load, plan_truck, plan_prepare, plan_move, plan_single, plan_park, print_layout
+  public :: plan_check, plan_fall, plan_unload, plan_load, plan_truck, plan_prepare, plan_clear, plan_move, &
+            plan_single, plan_park, print_layout
 
   ! Les sortes de places en halle. Les deux premières forment le stock, dans l'ordre où on les essaie.
-  character(6), parameter :: hall_kinds(3) = ['cradle', 'saddle', 'post  ']
+  ! 'floor' : les bobines tombées du pont. On les y reprend, on n'y pose jamais rien.
+  character(6), parameter :: hall_kinds(4) = ['cradle', 'saddle', 'post  ', 'floor ']
   integer, parameter :: storage_kinds = 2
 
 contains
@@ -46,6 +48,12 @@ contains
       n = cradle_count
     case ('saddle')
       n = saddle_count
+    case ('floor')
+      n = floor_count()
+    case ('wagon')
+      n = berth_count
+    case ('truck')
+      n = truck_berth_count
     case default
       n = post_count
     end select
@@ -182,7 +190,7 @@ contains
     integer, intent(out) :: kind, index
     integer :: k, order(3)
 
-    order = [3, 1, 2]                            ! post, cradle, saddle
+    order = [3, 1, 2]                            ! post, cradle, saddle : les bobines tombées ont leur bouton
     do k = 1, size(order)
       kind = order(k)
       do index = 1, count_of(trim(hall_kinds(kind)))
@@ -310,6 +318,64 @@ contains
     print '(a)', '],"clock":'//num(st%clock)//'}'
   end subroutine plan_check
 
+  ! Une bobine de taille "coil_size" tombe du pont en (x, y). Dit sur quoi elle tombe :
+  !   "base"    la hauteur de ce qu'il y a dessous, 0 si c'est le sol nu ;
+  !   "touched" les bobines qu'elle heurte, celles du dessus de la pile.
+  ! Rien n'est changé dans l'état : c'est le serveur qui inscrit la bobine tombée.
+  subroutine plan_fall(st, coil_size, x, y)
+    type(stock_t), intent(in) :: st
+    integer, intent(in)  :: coil_size
+    real(dp), intent(in) :: x, y
+    character(6), parameter :: kinds(6) = ['wagon ', 'truck ', 'cradle', 'saddle', 'post  ', 'floor ']
+    real(dp) :: d, base, px, py, top
+    integer  :: k, i, code, w, t
+    logical  :: first
+
+    if (coil_size < 1 .or. coil_size > 3 .or. x < 0.0_dp .or. x > hall_length .or. y < 0.0_dp .or. y > hall_width) then
+      print '(a)', '{"ok":false,"reason":"Chute impossible a cet endroit."}'
+      return
+    end if
+    d = coil_diameters(coil_size)
+    ! Le plancher d'un wagon ou le plateau d'un camion, s'il y en a un dessous.
+    base = 0.0_dp
+    if (st%train) then
+      do w = 1, wagon_count
+        if (abs(x - wagon_body_x(w)) < (wagon_length + d)/2 .and. abs(y - wagon_y()) < (wagon_width + coil_width)/2) &
+          base = max(base, wagon_height)
+      end do
+    end if
+    do t = 1, truck_count
+      if (st%truck_here(t) == 0) cycle
+      if (abs(x - truck_body_x(t)) < (truck_length + d)/2 .and. abs(y - truck_body_y(t)) < (truck_width + coil_width)/2) &
+        base = max(base, truck_height)
+    end do
+    ! Puis les bobines : la plus haute de celles qu'elle recouvre.
+    do k = 1, size(kinds)
+      do i = 1, count_of(trim(kinds(k)))
+        code = st%coil_at(trim(kinds(k)), i)
+        if (code == 0) cycle
+        call place_xy(trim(kinds(k)), i, px, py)
+        if (overlap(x, y, d, px, py, diameter_of(code))) base = max(base, rest_top(trim(kinds(k)), i, code))
+      end do
+    end do
+    print '(a)', '{"ok":true,"base":'//num(base)//',"touched":['
+    ! Elle heurte les bobines du dessus : celles dont le sommet est à moins d'un demi-mètre sous elle.
+    first = .true.
+    do k = 1, size(kinds)
+      do i = 1, count_of(trim(kinds(k)))
+        code = st%coil_at(trim(kinds(k)), i)
+        if (code == 0) cycle
+        call place_xy(trim(kinds(k)), i, px, py)
+        top = rest_top(trim(kinds(k)), i, code)
+        if (.not. overlap(x, y, d, px, py, diameter_of(code)) .or. top < base - 0.5_dp) cycle
+        print '(a, i0, a, i0, a)', merge(' ', ',', first)//'{"kind":"'//trim(kinds(k))//'","index":', i, &
+          ',"coil":', number_of(code), '}'
+        first = .false.
+      end do
+    end do
+    print '(a)', ']}'
+  end subroutine plan_fall
+
   ! Charge le camion de la place "spot" : chaque berce vide reçoit la plus ancienne des bobines
   ! que ce camion accepte. Un camion ordinaire prend les bobines emballées de son destinataire ;
   ! celui de l'aciérie prend les rebuts.
@@ -357,6 +423,11 @@ contains
     integer :: i, kind, from, to, crane(3), moves
     logical :: ok
 
+    ! Une bobine au sol : on ne prépare rien tant qu'elle n'est pas débarrassée.
+    if (any(st%floor /= 0)) then
+      print '(a)', '{"ok":false,"reason":"Une bobine est tombee : debarrasse-la d''abord, avec le bouton \"Debarrasser\"."}'
+      return
+    end if
     call st%fill(h)
     crane = hook_on(h, st%crane(1), st%crane(2))
     moves = 0
@@ -398,6 +469,38 @@ contains
     end do
     print '(a)', '],"clock":'//num(st%clock)//'}'
   end subroutine plan_prepare
+
+  ! Débarrasse les bobines tombées du pont : chacune part en zone des rebuts, et rien d'autre ne bouge.
+  subroutine plan_clear(h, st, speed)
+    type(hall_t), intent(inout)  :: h
+    type(stock_t), intent(inout) :: st
+    real(dp), intent(in) :: speed(3)
+    integer :: i, to, crane(3), moves
+    logical :: ok
+
+    if (.not. any(st%floor /= 0)) then
+      print '(a)', '{"ok":false,"reason":"Aucune bobine tombee a debarrasser."}'
+      return
+    end if
+    if (free_post(st, 'scrap') == 0) then
+      print '(a)', '{"ok":false,"reason":"La zone des rebuts est pleine."}'
+      return
+    end if
+    call st%fill(h)
+    crane = hook_on(h, st%crane(1), st%crane(2))
+    moves = 0
+    ok = .true.
+    print '(a)', '{"ok":true,"moves":['
+    do i = 1, size(st%floor)
+      if (.not. ok) exit
+      if (st%floor(i) == 0) cycle
+      if (len(st%take_refusal('floor', i)) > 0) cycle
+      to = free_post(st, 'scrap')
+      if (to == 0) exit
+      call move(h, st, speed, crane, 'floor', i, 'post', to, moves, ok)
+    end do
+    print '(a)', '],"clock":'//num(st%clock)//'}'
+  end subroutine plan_clear
 
   ! Un mouvement choisi à la main : telle bobine, de telle place vers telle place.
   ! "duration" est une durée de traitement imposée pour cette bobine ; 0 pour la durée calculée.
