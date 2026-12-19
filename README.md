@@ -25,6 +25,7 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 - **Le pont pas à pas.** Le Fortran calcule le plan d'une opération, mais le pont n'exécute qu'un mouvement à la fois. Pendant qu'il travaille, on peut encore terminer ou prolonger un traitement, déclarer une anomalie, ou arrêter l'opération. Si la halle a changé, le plan est refait à partir de la halle telle qu'elle est. Le pont ne part chercher une bobine en traitement que pour arriver à la fin du traitement.
 - **Prise manuelle du pont.** Un pavé de boutons, le clavier ou une manette de jeu USB de type Super Nintendo, pour conduire le pont soi-même : avancer et reculer le pont, déplacer le chariot à gauche et à droite, monter, descendre, prendre, lâcher. Les sens sont ceux du pontier, pas ceux de l'écran. Le pont s'arrête de lui-même devant un obstacle et à l'entrée d'une zone fermée. Chaque prise et chaque pose est jugée par le Fortran, avec les règles de l'automatique.
 - **Une vraie date et une vraie heure.** L'horloge de la simulation affiche une date et une heure réelles, qu'on règle quand on veut. L'historique et le suivi sont datés de même.
+- **Panne électrique du pont.** Déclenchée par le bouton "Incident", ou au hasard selon un réglage. Le pont se fige, charge suspendue, pendant que l'horloge et les traitements continuent. La durée prévue s'affiche dans le suivi ; on peut la raccourcir ou la prolonger. À la remise en marche, le pont reprend son mouvement.
 - **Pilotage d'un traitement et anomalies.** Depuis le suivi, un traitement en cours peut être terminé, prolongé, ou mis en anomalie : cerclage détendu, télescopage, spires lâches, bords abîmés, emballage endommagé. La bobine est alors bloquée jusqu'à ce qu'un humain entre dans la zone et décide : conforme, à retraiter, à reconditionner, déclassée ou rebut. Une décision n'est pas définitive : un humain présent dans une zone peut juger n'importe laquelle de ses bobines, et revoir un sort déjà fixé.
 - **Zone des rebuts.** Neuf postes, pour des bobines de toute taille. Seule une bobine au rebut y est admise, et "Préparer" commence par les y porter.
 - **Garage du pont.** Un bouton range le pont à sa place de repos, crochet en haut, là où il ne survole aucune zone.
@@ -52,7 +53,7 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 - L'arrivée des trains à des heures données.
 - Plusieurs humains, dans plusieurs zones à la fois.
 - Les incidents pendant un transfert : chute de la charge, panne, collision.
-- Les incidents pendant un mouvement du pont : chute de la charge, panne, collision.
+- Les autres incidents du pont : chute de la charge, collision en prise manuelle.
 - Les incidents des camions.
 - La sortie des rebuts par bande transporteuse ou convoyeur.
 - Les portes : ouvertes ou fermées, et leur pilotage.
