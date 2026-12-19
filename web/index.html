@@ -187,12 +187,18 @@
   </div>
   <div class="encart">
     <h3>Horloge de la simulation</h3>
+    <div id="datejour" style="text-align:center;color:#b0b0b0;margin-bottom:4px">-</div>
     <div id="digitale">00:00:00</div>
     <canvas id="analogique" width="160" height="160" style="display:none;margin:0 auto;background:none;border:none"></canvas>
     <div class="barre" style="margin-bottom:0">
       <label>Affichage <select id="cadran"><option value="digitale">digitale</option><option value="analogique">analogique</option></select></label>
-      <label>Vitesse <select id="vitesse"><option value="5">x 5</option><option value="10">x 10</option><option value="20" selected>x 20</option><option value="60">x 60</option></select></label>
+      <label>Vitesse <select id="vitesse"><option value="1">x 1</option><option value="5">x 5</option><option value="10">x 10</option><option value="20" selected>x 20</option><option value="60">x 60</option></select></label>
       <button id="pause">Pause</button>
+    </div>
+    <div class="ligne" style="margin:8px 0 0">
+      <input type="datetime-local" id="dateregle" step="1" style="flex:1;min-width:0;background:#111;color:#e8e8e8;border:1px solid #777;padding:5px">
+      <button id="regler">Régler</button>
+      <button id="maintenant">Maintenant</button>
     </div>
   </div>
   <div class="encart" id="choix">
@@ -228,7 +234,7 @@ La zone des rebuts ne reçoit que des bobines au rebut : "Préparer" les y porte
 <h2>Historique - afficher <select id="ligneshistorique" class="lignes"><option value="0">TOUT</option><option>5</option><option selected>10</option><option>25</option><option>50</option><option>100</option></select> lignes</h2>
 <p style="margin:4px 0 0"><span id="total">0</span> mouvements en tout, les plus récents en premier.</p>
 <table>
-  <thead><tr><th>Horloge</th><th>Opération</th><th>Bobine</th><th>Taille</th><th>État</th><th>Destinataire</th><th>De</th><th>Vers</th><th>Durée</th></tr></thead>
+  <thead><tr><th>Date et heure</th><th>Opération</th><th>Bobine</th><th>Taille</th><th>État</th><th>Destinataire</th><th>De</th><th>Vers</th><th>Durée</th></tr></thead>
   <tbody id="historique"></tbody>
 </table>
 </div>
@@ -265,7 +271,16 @@ const diametreDe = (numero) => plan0.coilDiameters[tailleDe(numero) - 1];
 // État d'une bobine : 0 brute, 1 cerclée, 2 emballée.
 // L'horloge de la simulation affichée, en secondes. Elle suit le pont pendant une animation.
 let heure = 0;
-const hms = (s) => [Math.floor(s / 3600), Math.floor(s / 60) % 60, Math.floor(s) % 60].map((n) => String(n).padStart(2, '0')).join(':');
+// L'horloge compte des secondes de simulation. La date affichée est le départ gardé par le serveur
+// ("epoch", une date réelle en millisecondes) plus ces secondes.
+const instant = (s) => new Date(((etat && etat.epoch) || 0) + s * 1000);
+const deux = (n) => String(n).padStart(2, '0');
+const heureDe = (d) => `${deux(d.getHours())}:${deux(d.getMinutes())}:${deux(d.getSeconds())}`;
+const jourDe = (d) => `${deux(d.getDate())}/${deux(d.getMonth() + 1)}/${d.getFullYear()}`;
+// Une heure dans un texte : l'heure seule si c'est le jour affiché à l'horloge, sinon avec le jour.
+const hms = (s) => { const d = instant(s); return (jourDe(d) === jourDe(instant(heure)) ? '' : `${deux(d.getDate())}/${deux(d.getMonth() + 1)} `) + heureDe(d); };
+// La date et l'heure complètes, pour l'historique.
+const dateHeure = (s) => { const d = instant(s); return `${jourDe(d)} ${heureDe(d)}`; };
 // Le traitement en cours d'une bobine posée sur un poste, s'il n'est pas fini à l'heure affichée.
 const traitementDe = (numero) => (etat.treatments || []).find((t) => t && t.coil === numero && heure < t.end);
 // Tant que son traitement n'est pas fini, une bobine garde à l'écran l'état qu'elle avait avant.
@@ -572,7 +587,9 @@ function cadran() {
   const analogique = el('cadran').value === 'analogique';
   el('digitale').style.display = analogique ? 'none' : 'block';
   el('analogique').style.display = analogique ? 'block' : 'none';
-  texte('digitale', hms(heure));
+  const ici = instant(heure);
+  texte('digitale', heureDe(ici));
+  texte('datejour', ici.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
   if (!analogique) return;
   const c = el('analogique').getContext('2d'), r = 74;
   c.clearRect(0, 0, 160, 160);
@@ -593,9 +610,11 @@ function cadran() {
     c.strokeStyle = couleur; c.lineWidth = largeur; c.lineCap = 'round';
     c.beginPath(); c.moveTo(0, 0); c.lineTo(Math.sin(a) * longueur, -Math.cos(a) * longueur); c.stroke();
   };
-  aiguille(heure / 43200, r * 0.5, 5, '#222');
-  aiguille(heure / 3600, r * 0.75, 3, '#222');
-  aiguille(Math.floor(heure) / 60, r * 0.82, 1.5, '#d21e1e');
+  // L'heure du jour, comme une pendule.
+  const dujour = ici.getHours() * 3600 + ici.getMinutes() * 60 + ici.getSeconds();
+  aiguille(dujour / 43200, r * 0.5, 5, '#222');
+  aiguille(dujour / 3600, r * 0.75, 3, '#222');
+  aiguille(dujour / 60, r * 0.82, 1.5, '#d21e1e');
   c.fillStyle = '#222'; c.beginPath(); c.arc(0, 0, 4, 0, 2 * Math.PI); c.fill();
   c.restore();
 }
@@ -1567,7 +1586,7 @@ async function historique() {
   const reponse = await lire('/api/history?max=' + limite);
   texte('total', reponse.total);
   el('historique').innerHTML = reponse.lines.map((l) =>
-    `<tr><td>${l.clock === undefined ? new Date(l.date).toLocaleTimeString('fr-FR') : hms(l.clock)}</td><td>${l.operation}</td><td>${l.coil}</td><td>${l.size || ''}</td><td>${l.status || ''}</td><td>${l.dest || ''}</td><td>${l.from}</td><td>${l.to}</td><td>${l.seconds === '' ? '' : l.seconds + ' s'}</td></tr>`).join('');
+    `<tr><td>${l.clock === undefined ? new Date(l.date).toLocaleString('fr-FR') : dateHeure(l.clock)}</td><td>${l.operation}</td><td>${l.coil}</td><td>${l.size || ''}</td><td>${l.status || ''}</td><td>${l.dest || ''}</td><td>${l.from}</td><td>${l.to}</td><td>${l.seconds === '' ? '' : l.seconds + ' s'}</td></tr>`).join('');
 }
 
 el('rangee').addEventListener('change', () => { if (!courant || occupe === false) dessinerPlan(null); });
@@ -1589,6 +1608,27 @@ el('decharger').addEventListener('click', () => operation('/api/unload', 'Calcul
 el('preparer').addEventListener('click', () => operation('/api/prepare', 'Calcul de la préparation...'));
 el('charger').addEventListener('click', () => operation('/api/load', 'Calcul du chargement...'));
 el('garer').addEventListener('click', () => operation('/api/park', 'Calcul du trajet vers le garage...'));
+// Régler la date et l'heure de l'horloge : celles du champ, ou celles de maintenant.
+// Seul le départ change : les durées et les traitements en cours ne bougent pas.
+async function reglerHorloge(date) {
+  if (Number.isNaN(date.getTime())) { texte('consigne', 'Choisis d\'abord une date et une heure.'); return; }
+  await synchroniser();
+  // Le départ est la date voulue, moins ce que l'horloge a déjà compté.
+  const reponse = await lire('/api/clock/set?epoch=' + Math.round(date.getTime() - heure * 1000));
+  if (!reponse.ok) { texte('consigne', reponse.reason); return; }
+  etat.epoch = reponse.state.epoch;
+  remplirDate();
+  compteurs();
+  await historique();
+  texte('consigne', 'Horloge réglée : ' + dateHeure(heure) + '.');
+}
+// Met dans le champ la date de l'horloge, à l'heure du fuseau du navigateur.
+function remplirDate() {
+  const d = instant(heure);
+  el('dateregle').value = `${d.getFullYear()}-${deux(d.getMonth() + 1)}-${deux(d.getDate())}T${heureDe(d)}`;
+}
+el('regler').addEventListener('click', () => reglerHorloge(new Date(el('dateregle').value)));
+el('maintenant').addEventListener('click', () => reglerHorloge(new Date()));
 // La prise manuelle : le bouton, le pavé (une commande dure tant que le bouton est tenu), le clavier.
 el('manuel').addEventListener('click', basculerManuel);
 el('manuelprendre').addEventListener('click', saisir);
@@ -1629,6 +1669,9 @@ for (const id of ['lignessuivi', 'ligneshistorique']) {
     if (id === 'lignessuivi') { if (etat) suivi(); } else historique();
   });
 }
+// La vitesse choisie est gardée d'une visite à l'autre.
+try { const garde = localStorage.getItem('foloso-vitesse'); if (garde !== null && [...el('vitesse').options].some((o) => o.value === garde)) el('vitesse').value = garde; } catch { /* sans importance */ }
+el('vitesse').addEventListener('change', () => { try { localStorage.setItem('foloso-vitesse', el('vitesse').value); } catch { /* sans importance */ } });
 // Le choix du cadran est gardé d'une visite à l'autre, quand le navigateur le permet.
 el('cadran').addEventListener('change', () => { try { localStorage.setItem('foloso-cadran', el('cadran').value); } catch { /* sans importance */ } cadran(); });
 // Le survol : on retient le point, et le panneau se met à jour avec l'horloge.
@@ -1732,6 +1775,7 @@ plan.addEventListener('click', async (evenement) => {
     compteurs();
     await historique();
     texte('consigne', 'Fais arriver un train plein, décharge-le, prépare des bobines, puis charge-les. Ou clique une bobine, puis l\'endroit où la poser.');
+    remplirDate();
     ecouterSuivi();
     // Le pont avait un travail en cours quand la page a été fermée : on le reprend.
     if ((await lire('/api/job')).job) { travail = true; occuper(false); avancer(); }
