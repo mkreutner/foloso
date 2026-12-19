@@ -41,11 +41,34 @@
   .ligne select { flex: 1; min-width: 0; }
   #consigne { min-height: 2.4em; }
   /* Le pavé de la prise manuelle : trois colonnes pour les directions, une pour le crochet. */
-  .pave { display: grid; grid-template-columns: repeat(3, 44px) 1fr; gap: 6px; align-items: center; }
+  .pave { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; justify-content: space-around; }
+  /* La croix a l'aspect de celle de la manette : une seule pièce sombre, quatre branches arrondies,
+     posée dans un creux rond. */
+  .pave .croix { display: grid; grid-template-columns: repeat(3, 42px); grid-template-rows: repeat(3, 42px); gap: 0;
+                 padding: 14px; border-radius: 50%; background: #2b2b2b; box-shadow: inset 0 2px 6px rgba(0,0,0,0.7); }
+  .pave .croix button { height: 42px; padding: 0; border: 0; background: #4a4a4a; color: #1f1f1f; font-size: 15px;
+                        box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 2px 3px rgba(0,0,0,0.6); }
+  .pave .croix button:hover { background: #575757; }
+  .pave .croix button[data-tenir="avance"] { border-radius: 7px 7px 0 0; }
+  .pave .croix button[data-tenir="recule"] { border-radius: 0 0 7px 7px; }
+  .pave .croix button[data-tenir="gauche"] { border-radius: 7px 0 0 7px; }
+  .pave .croix button[data-tenir="droite"] { border-radius: 0 7px 7px 0; }
+  .pave .croix .centre { height: 42px; display: flex; align-items: center; justify-content: center; background: #4a4a4a; color: #d8d8d8; font-size: 11px; }
+  .pave .losange { display: grid; grid-template-columns: repeat(3, 60px); gap: 2px; align-items: center; }
   .pave button { padding: 8px 0; touch-action: none; user-select: none; }
-  .pave button.tenu { background: #f0a000; color: #000; }
+  .pave .croix button.tenu { background: #f0a000; color: #000; box-shadow: inset 0 2px 4px rgba(0,0,0,0.5); }
   .pave .centre { text-align: center; font-size: 12px; color: #b0b0b0; }
+  /* Un bouton rond : la lettre du clavier en grand, le nom de la commande dessous. */
+  .pave button.rond { width: 60px; height: 60px; padding: 0; border-radius: 50%; font-size: 9px; line-height: 1.1; }
+  .pave button.rond b { display: block; font-size: 20px; line-height: 1.1; }
+  .pave button.rond.tenu { outline: 3px solid #fff; }
   #manuel.actif { background: #f0a000; color: #000; border-color: #f0a000; }
+  /* Les quatre boutons d'action ont la couleur du bouton de la manette qui fait la même chose. */
+  button.touche-x { background: #2f5fc4; border-color: #5a86e0; color: #fff; }
+  button.touche-b { background: #d9b21c; border-color: #f0cf4a; color: #000; }
+  button.touche-y { background: #2a8f47; border-color: #4fb86c; color: #fff; }
+  button.touche-a { background: #c63434; border-color: #e36060; color: #fff; }
+  button.touche-x:disabled, button.touche-b:disabled, button.touche-y:disabled, button.touche-a:disabled { opacity: 0.35; }
   /* Une hauteur fixe, pour que les cartes du dessous ne sautent pas quand le texte change. */
   #infos { min-height: 9.5em; }
   /* La bulle d'informations, près de la souris quand "afficher au survol" est coché. */
@@ -106,18 +129,25 @@
       <button id="manuel">Prise manuelle</button>
     </div>
     <div id="pave" style="display:none;margin-top:10px">
+      <!-- Le pavé est disposé comme la manette : la croix à gauche, les quatre boutons ronds en losange à droite. -->
       <div class="pave">
-        <span></span><button data-tenir="arriere" title="flèche haut">&#9650;</button><span></span><button data-tenir="monter" title="U, ou Page précédente">Monter (U)</button>
-        <button data-tenir="gauche" title="flèche gauche">&#9664;</button><span class="centre" id="pavehauteur">-</span><button data-tenir="droite" title="flèche droite">&#9654;</button><span></span>
-        <span></span><button data-tenir="avant" title="flèche bas">&#9660;</button><span></span><button data-tenir="descendre" title="D, ou Page suivante">Descendre (D)</button>
-      </div>
-      <div class="boutons" style="margin-top:8px">
-        <button class="action" id="manuelprendre" title="T, ou Espace">Prendre (T)</button>
-        <button class="action" id="manuelposer" title="R, ou Espace">Poser (R)</button>
+        <div class="croix">
+          <span></span><button data-tenir="avance" title="Avance : le pont roule vers la droite du plan. Flèche haut, croix vers le haut">&#9650;</button><span></span>
+          <button data-tenir="gauche" title="Gauche : le chariot va vers le haut du plan. Flèche gauche, croix à gauche">&#9664;</button><span class="centre" id="pavehauteur">-</span><button data-tenir="droite" title="Droite : le chariot va vers la voie. Flèche droite, croix à droite">&#9654;</button>
+          <span></span><button data-tenir="recule" title="Recule : le pont roule vers la gauche du plan. Flèche bas, croix vers le bas">&#9660;</button><span></span>
+        </div>
+        <div class="losange">
+          <span></span><button data-tenir="monter" class="rond touche-x" title="Monter : touche U, bouton X de la manette"><b>U</b>monter</button><span></span>
+          <button id="manuelprendre" class="rond touche-y" title="Prendre : touche T, bouton Y de la manette"><b>T</b>prendre</button><span></span><button id="manuelposer" class="rond touche-a" title="Lâcher : touche R, bouton A de la manette"><b>R</b>lâcher</button>
+          <span></span><button data-tenir="descendre" class="rond touche-b" title="Descendre : touche D, bouton B de la manette"><b>D</b>descendre</button><span></span>
+        </div>
       </div>
       <div class="ligne" style="margin:8px 0 0"><label for="allure">Allure</label><select id="allure"><option value="1">lente : vitesse réelle</option><option value="4" selected>normale : x 4</option><option value="12">rapide : x 12</option></select></div>
       <div id="manuelinfo" style="margin-top:8px;color:#b0b0b0;min-height:2.4em"></div>
-      <div style="color:#808080;font-size:12px">Clavier : flèches pour le pont, U et D pour monter et descendre le crochet, T pour prendre, R pour poser.</div>
+      <div style="color:#808080;font-size:12px">Flèches du clavier ou croix de la manette, comme un pontier : haut, le pont avance (vers la droite du plan) ; bas, il recule ; gauche et droite déplacent le chariot le long du pont.<br>
+        Crochet : U ou X monte, D ou B descend. T ou Y prend, R ou A lâche.<br>
+        Manette : Select entre en prise manuelle ou en sort. Start en sort et range le pont au garage.</div>
+      <div id="manettenom" style="margin-top:8px;color:#b0b0b0">Manette : aucune. Branche-la et appuie sur un de ses boutons.</div>
     </div>
   </div>
   <div class="encart">
@@ -192,7 +222,7 @@ Un trait noir : bobine cerclée. Un cadre brun : bobine emballée, prête à par
 Un point vert : bobine vérifiée par un humain. Une zone hachurée en rouge est fermée : le pont n'y entre pas.
 Sur un poste, une barre montre l'avancement du traitement : la bobine ne change d'état qu'à la fin.
 L'horloge tourne à la vitesse choisie, même quand le pont ne fait rien. Le carré "Garage" est la place de repos du pont.
-Dans le suivi, chaque traitement en cours peut être terminé, prolongé ou mis en anomalie, même pendant que le pont travaille : il avance un mouvement à la fois, et refait son plan si la halle a changé. "Arrêter" interrompt l'opération après le mouvement en cours. "Prise manuelle" te donne les commandes du pont : il s'arrête de lui-même devant un obstacle, et les règles de prise et de pose restent celles de l'automatique. Un cadre rouge : bobine en anomalie, qui attend la décision d'un humain. Une croix noire : rebut. Un "2" : déclassée, second choix.
+Dans le suivi, chaque traitement en cours peut être terminé, prolongé ou mis en anomalie, même pendant que le pont travaille : il avance un mouvement à la fois, et refait son plan si la halle a changé. "Arrêter" interrompt l'opération après le mouvement en cours. "Prise manuelle" te donne les commandes du pont, au pavé, au clavier ou à la manette de jeu : il s'arrête de lui-même devant un obstacle, et les règles de prise et de pose restent celles de l'automatique. Un cadre rouge : bobine en anomalie, qui attend la décision d'un humain. Une croix noire : rebut. Un "2" : déclassée, second choix.
 Quand un humain est dans une zone, un clic sur une de ses bobines permet de la juger, et de revoir une décision déjà prise.
 La zone des rebuts ne reçoit que des bobines au rebut : "Préparer" les y porte.</p>
 <h2>Historique - afficher <select id="ligneshistorique" class="lignes"><option value="0">TOUT</option><option>5</option><option selected>10</option><option>25</option><option>50</option><option>100</option></select> lignes</h2>
@@ -582,7 +612,10 @@ function battre(maintenant) {
     if (!arretee) heure += ecoule * VITESSE();
     // En manuel le pont a sa propre allure : à la vitesse de l'horloge il serait impossible à placer.
     if (manuel) conduire(arretee ? 0 : Math.min(ecoule, 0.1) * Number(el('allure').value));
-    else if (maintenant - dernierDessin > 200) { dernierDessin = maintenant; dessinerPlan(null); }
+    else {
+      lireManette();          // hors du manuel, on guette seulement Select
+      if (maintenant - dernierDessin > 200) { dernierDessin = maintenant; dessinerPlan(null); }
+    }
     if (maintenant - dernierDessin > 200 || !manuel) { if (manuel) dernierDessin = maintenant; compteurs(); }
     if (!arretee && maintenant - dernierRapport > 1000) { dernierRapport = maintenant; synchroniser(); }
     if (attenteJob && heure >= attenteJob.until) { attenteJob = null; avancer(); }
@@ -1212,9 +1245,16 @@ function conduire(dt) {
   if (charge) placesDe(charge.fromKind)[charge.from - 1] = 0;
   const [vx, vy, vz] = plan0.speed;
   let [x, y, z] = crochet;
-  const mx = (tenues.has('droite') ? 1 : 0) - (tenues.has('gauche') ? 1 : 0);
-  const my = (tenues.has('avant') ? 1 : 0) - (tenues.has('arriere') ? 1 : 0);
-  const mz = (tenues.has('monter') ? 1 : 0) - (tenues.has('descendre') ? 1 : 0);
+  lireManette();
+  // Une commande est tenue si le pavé, le clavier ou la manette la tient.
+  const tenue = (commande) => tenues.has(commande) || tenuesManette.has(commande);
+  // Les commandes sont celles d'un pontier. Le pont, la poutre qui traverse la halle, roule dans la
+  // longueur : "avance" le mène vers la droite du plan (x croissant), "recule" vers la gauche.
+  // Le chariot court le long de la poutre : "gauche" est la gauche de qui regarde vers l'avant,
+  // donc le haut du plan (y décroissant), et "droite" le bas, du côté de la voie.
+  const mx = (tenue('avance') ? 1 : 0) - (tenue('recule') ? 1 : 0);
+  const my = (tenue('droite') ? 1 : 0) - (tenue('gauche') ? 1 : 0);
+  const mz = (tenue('monter') ? 1 : 0) - (tenue('descendre') ? 1 : 0);
   butee = '';
   if (retour) {
     // Le crochet va seul à sa hauteur de repos, puis le pont repasse en automatique.
@@ -1261,6 +1301,62 @@ function conduire(dt) {
     : (charge ? 'Amène la bobine au-dessus d\'une place libre.' : 'Amène le crochet au-dessus d\'une bobine.'));
 }
 
+// --- La manette de jeu ------------------------------------------------------------
+// Le navigateur sait lire une manette USB, sans rien installer. Il ne la montre qu'après un premier
+// appui sur un de ses boutons. Le réglage est fixe, celui d'une manette de type Super Nintendo :
+// la croix sur les axes 0 et 1, puis les boutons X = 0, A = 1, B = 2, Y = 3.
+//   { b: 3 }          le bouton numéro 3
+//   { a: 1, s: -1 }   l'axe numéro 1, poussé vers les valeurs négatives
+const MANETTE = { gauche: { a: 0, s: -1 }, droite: { a: 0, s: 1 }, avance: { a: 1, s: -1 }, recule: { a: 1, s: 1 },
+  monter: { b: 0 }, descendre: { b: 2 }, prendre: { b: 3 }, lacher: { b: 1 },
+  // Select entre en prise manuelle ou en sort. Start en sort et range le pont au garage.
+  manuel: { b: 8 }, garer: { b: 9 } };
+const tenuesManette = new Set();
+let manetteId = '', avantManette = new Set();
+// "garerApres" : Start a été pressé, le pont ira au garage dès qu'il aura quitté le manuel.
+let garerApres = false;
+
+// La première manette branchée que le navigateur montre, ou rien.
+function manetteBranchee() {
+  if (!navigator.getGamepads) return null;
+  for (const pad of navigator.getGamepads()) if (pad && pad.connected) return pad;
+  return null;
+}
+
+const SEUIL = 0.5;      // un axe compte comme poussé au-delà de la moitié de sa course
+const donne = (pad, lien) => (lien.b !== undefined
+  ? Boolean(pad.buttons[lien.b] && pad.buttons[lien.b].pressed)
+  : (pad.axes[lien.a] || 0) * lien.s > SEUIL);
+
+// Lit la manette : met à jour les commandes tenues, et prend ou lâche à l'appui.
+function lireManette() {
+  const pad = manetteBranchee();
+  if (!pad) {
+    tenuesManette.clear();
+    if (manetteId) { manetteId = ''; texte('manettenom', 'Manette : aucune. Branche-la et appuie sur un de ses boutons.'); }
+    return;
+  }
+  if (pad.id !== manetteId) {
+    manetteId = pad.id;
+    texte('manettenom', 'Manette : ' + pad.id.replace(/\s+/g, ' ').replace(/ ?\((STANDARD GAMEPAD )?Vendor.*$/i, '').trim());
+  }
+  const maintenant = new Set(Object.keys(MANETTE).filter((commande) => donne(pad, MANETTE[commande])));
+  // Les commandes à un coup : une seule fois par appui, pas tant que le bouton reste enfoncé.
+  const appui = (commande) => maintenant.has(commande) && !avantManette.has(commande);
+  const coups = ['prendre', 'lacher', 'manuel', 'garer'];
+  tenuesManette.clear();
+  if (manuel) for (const commande of maintenant) if (!coups.includes(commande)) tenuesManette.add(commande);
+  if (manuel && ((appui('prendre') && !charge) || (appui('lacher') && charge))) saisir();
+  // Select : entrer en prise manuelle, ou en sortir. Start : en sortir, puis ranger le pont.
+  // Les deux sont refusés tant que le crochet porte une bobine.
+  if (appui('manuel')) basculerManuel();
+  else if (appui('garer') && manuel && !retour) {
+    if (charge) texte('consigne', 'Le pont porte une bobine : pose-la d\'abord.');
+    else { garerApres = true; basculerManuel(); }
+  }
+  avantManette = maintenant;
+}
+
 // Entrer en prise manuelle, ou en sortir. Le pont reste où il est.
 async function basculerManuel() {
   if (occupe || travail || appel || retour) return;
@@ -1291,12 +1387,16 @@ async function quitterManuel() {
     entrerManuel(false);
     texte('consigne', 'Le pont est de nouveau en automatique.');
   } finally { appel = false; }
+  // Start avait été pressé : le pont part au garage.
+  if (garerApres && !manuel) { garerApres = false; operation('/api/park', 'Calcul du trajet vers le garage...'); }
+  garerApres = false;
 }
 
 // Met la page en manuel ou en automatique, d'après l'état du serveur.
 function entrerManuel(oui) {
   manuel = oui;
   tenues.clear();
+  tenuesManette.clear();
   el('manuel').classList.toggle('actif', oui);
   el('manuel').textContent = oui ? 'Quitter le manuel' : 'Prise manuelle';
   el('pave').style.display = oui ? 'block' : 'none';
@@ -1499,7 +1599,7 @@ for (const bouton of document.querySelectorAll('[data-tenir]')) {
   for (const fin of ['pointerup', 'pointercancel', 'lostpointercapture']) bouton.addEventListener(fin, () => tenir(false));
 }
 // U (up) et D (down) pour le crochet, comme Page précédente et Page suivante.
-const TOUCHES = { ArrowLeft: 'gauche', ArrowRight: 'droite', ArrowUp: 'arriere', ArrowDown: 'avant', PageUp: 'monter', PageDown: 'descendre', u: 'monter', d: 'descendre' };
+const TOUCHES = { ArrowLeft: 'gauche', ArrowRight: 'droite', ArrowUp: 'avance', ArrowDown: 'recule', PageUp: 'monter', PageDown: 'descendre', u: 'monter', d: 'descendre' };
 const touche = (evenement) => (evenement.key.length === 1 ? evenement.key.toLowerCase() : evenement.key);
 document.addEventListener('keydown', (evenement) => {
   // Dans une liste ou une case, le clavier garde son rôle habituel.
