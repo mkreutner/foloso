@@ -23,7 +23,7 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 - **Horloge et durée des traitements.** Le simulateur a son horloge, affichée en chiffres ou sur un cadran à aiguilles. Elle tourne à la vitesse choisie, avec une pause. Un cerclage ou un emballage prend du temps : la bobine ne change d'état qu'à la fin, et le pont attend au-dessus du poste s'il arrive trop tôt.
 - **Suivi et informations.** Une liste suit chaque traitement, en cours ou terminé, avec son heure de fin. Un panneau décrit ce qui est sous la souris : bobine, poste, zone, wagon, porte, pont.
 - **Le pont pas à pas.** Le Fortran calcule le plan d'une opération, mais le pont n'exécute qu'un mouvement à la fois. Pendant qu'il travaille, on peut encore terminer ou prolonger un traitement, déclarer une anomalie, ou arrêter l'opération. Si la halle a changé, le plan est refait à partir de la halle telle qu'elle est. Le pont ne part chercher une bobine en traitement que pour arriver à la fin du traitement.
-- **Prise manuelle du pont.** Un pavé de boutons, ou le clavier, pour conduire le pont soi-même : quatre directions, monter, descendre, prendre, poser. Le pont s'arrête de lui-même devant un obstacle et à l'entrée d'une zone fermée. Chaque prise et chaque pose est jugée par le Fortran, avec les règles de l'automatique.
+- **Prise manuelle du pont.** Un pavé de boutons, le clavier ou une manette de jeu USB de type Super Nintendo, pour conduire le pont soi-même : avancer et reculer le pont, déplacer le chariot à gauche et à droite, monter, descendre, prendre, lâcher. Les sens sont ceux du pontier, pas ceux de l'écran. Le pont s'arrête de lui-même devant un obstacle et à l'entrée d'une zone fermée. Chaque prise et chaque pose est jugée par le Fortran, avec les règles de l'automatique.
 - **Pilotage d'un traitement et anomalies.** Depuis le suivi, un traitement en cours peut être terminé, prolongé, ou mis en anomalie : cerclage détendu, télescopage, spires lâches, bords abîmés, emballage endommagé. La bobine est alors bloquée jusqu'à ce qu'un humain entre dans la zone et décide : conforme, à retraiter, à reconditionner, déclassée ou rebut. Une décision n'est pas définitive : un humain présent dans une zone peut juger n'importe laquelle de ses bobines, et revoir un sort déjà fixé.
 - **Zone des rebuts.** Neuf postes, pour des bobines de toute taille. Seule une bobine au rebut y est admise, et "Préparer" commence par les y porter.
 - **Garage du pont.** Un bouton range le pont à sa place de repos, crochet en haut, là où il ne survole aucune zone.
@@ -51,7 +51,6 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 - L'arrivée des trains à des heures données.
 - Plusieurs humains, dans plusieurs zones à la fois.
 - Les incidents pendant un transfert : chute de la charge, panne, collision.
-- La conduite du pont à la manette de jeu.
 - Les incidents pendant un mouvement du pont : chute de la charge, panne, collision.
 - Les incidents des camions.
 - La sortie des rebuts par bande transporteuse ou convoyeur.
