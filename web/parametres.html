@@ -26,6 +26,10 @@
   th { color: #b0b0b0; font-weight: normal; }
   td.calcul { color: #b0b0b0; }
   #message, #messagehalle, #messagepartenaires { font-weight: bold; color: #fff; }
+#haut { position: fixed; right: 18px; bottom: 18px; width: 44px; height: 44px; border-radius: 50%; padding: 0;
+  font-size: 22px; line-height: 1; z-index: 50; display: none; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); }
+#haut.visible { display: block; }
+body { padding-bottom: 70px; }              /* la place du bouton de remontée, pour ne rien cacher en bas */
 </style>
 </head>
 <body>
@@ -89,13 +93,14 @@ Si le nombre de places change, la halle repart vide.</p>
 
 <h2 style="font-size:17px;border-top:1px solid #555;padding-top:14px;margin-top:26px">Les incidents du pont</h2>
 <p id="messageincidents" style="font-weight:bold;color:#fff">Chargement...</p>
-<p>Une panne électrique peut couper un mouvement du pont. Le bouton "Incident" de la halle en déclenche une quand tu veux ;
-ici tu règles le hasard, et la durée d'une panne. À 0 pour cent, il n'y a jamais de panne au hasard.</p>
+<p>Une panne électrique peut couper un mouvement du pont, et le pont peut lâcher la bobine qu'il porte. Le bouton "Incident" de la halle
+déclenche l'un ou l'autre quand tu veux ; ici tu règles le hasard, et la durée d'une panne. À 0 pour cent, il n'y a jamais d'incident au hasard.</p>
 <table>
   <tbody>
     <tr><th>Chance de panne par mouvement du pont, en pour cent</th><td><input id="pannechance" inputmode="decimal" size="6"></td></tr>
     <tr><th>Durée minimale d'une panne, en secondes</th><td><input id="pannemin" inputmode="decimal" size="6"></td></tr>
     <tr><th>Durée maximale d'une panne, en secondes</th><td><input id="pannemax" inputmode="decimal" size="6"></td></tr>
+    <tr><th>Chance de chute de la charge par mouvement en charge, en pour cent</th><td><input id="chutechance" inputmode="decimal" size="6"></td></tr>
   </tbody>
 </table>
 <div class="barre" style="margin-top:10px">
@@ -116,6 +121,7 @@ Tant que tu n'as pas rechargé, rien ne change. Le Fortran contrôle le fichier 
   <tbody id="partenaires"></tbody>
 </table>
 
+<button id="haut" class="action" title="Remonter en haut de la page" aria-label="Remonter en haut de la page">&uarr;</button>
 <script>
 'use strict';
 const el = (id) => document.getElementById(id);
@@ -134,6 +140,7 @@ function montrerIncidents(reglages) {
   el('pannechance').value = reglages.breakdownPercent;
   el('pannemin').value = reglages.breakdownMin;
   el('pannemax').value = reglages.breakdownMax;
+  el('chutechance').value = reglages.dropPercent;
 }
 
 function montrer(reglages) {
@@ -194,7 +201,7 @@ el('defaut').addEventListener('click', () => {
 el('enregistrerincidents').addEventListener('click', async () => {
   // La virgule française est acceptée. Une case vide ou du texte est refusé par le serveur.
   const lu = (id) => encodeURIComponent(el(id).value.trim().replace(',', '.'));
-  const reponse = await lire(`/api/config/save?breakdownPercent=${lu('pannechance')}&breakdownMin=${lu('pannemin')}&breakdownMax=${lu('pannemax')}`);
+  const reponse = await lire(`/api/config/save?breakdownPercent=${lu('pannechance')}&breakdownMin=${lu('pannemin')}&breakdownMax=${lu('pannemax')}&dropPercent=${lu('chutechance')}`);
   if (!reponse.ok) { el('messageincidents').textContent = 'Refusé : ' + reponse.reason; return; }
   montrerIncidents(reponse);
   el('messageincidents').textContent = 'Enregistré. Les nouveaux réglages valent dès le prochain mouvement du pont.';
@@ -260,6 +267,14 @@ el('halledefaut').addEventListener('click', () => {
     el('message').textContent = 'Le serveur ne répond pas.';
   }
 })();
+// Le bouton de remontée : il n'apparaît qu'une fois la page descendue.
+{
+  const haut = document.getElementById('haut');
+  const montrer = () => haut.classList.toggle('visible', window.scrollY > 300);
+  window.addEventListener('scroll', montrer, { passive: true });
+  haut.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+  montrer();
+}
 </script>
 </body>
 </html>

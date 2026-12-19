@@ -37,6 +37,8 @@ module config
   ! "breakdown_min" et "breakdown_max" : la durée d'une panne est tirée au sort entre les deux, en secondes.
   ! Le tirage au sort est fait par le serveur ; le Fortran lit, contrôle et rend ces réglages.
   real(dp), public, protected :: breakdown_percent = 0.0_dp
+  ! "drop_percent" : la chance, en pour cent, que le pont lâche la bobine qu'il porte pendant un mouvement.
+  real(dp), public, protected :: drop_percent = 0.0_dp
   real(dp), public, protected :: breakdown_min = 120.0_dp, breakdown_max = 600.0_dp
 
 contains
@@ -47,7 +49,7 @@ contains
     character(1024) :: file, message
     integer :: unit, status, length
     namelist /treatments/ strapping, packing, post_factor
-    namelist /incidents/ breakdown_percent, breakdown_min, breakdown_max
+    namelist /incidents/ breakdown_percent, breakdown_min, breakdown_max, drop_percent
 
     reason = ''
     call get_environment_variable('FOLOSO_CONFIG', file, length, status)
@@ -58,6 +60,7 @@ contains
     packing = 0.0_dp
     post_factor = 1.0_dp
     breakdown_percent = 0.0_dp
+    drop_percent = 0.0_dp
     breakdown_min = 120.0_dp
     breakdown_max = 600.0_dp
 
@@ -80,6 +83,8 @@ contains
       reason = 'Reglages, rubrique incidents illisible : '//clean(trim(message))
     else if (breakdown_percent < 0.0_dp .or. breakdown_percent > 100.0_dp) then
       reason = 'Incidents : la chance de panne va de 0 a 100 pour cent.'
+    else if (drop_percent < 0.0_dp .or. drop_percent > 100.0_dp) then
+      reason = 'Incidents : la chance de chute va de 0 a 100 pour cent.'
     else if (breakdown_min <= 0.0_dp .or. breakdown_max < breakdown_min) then
       reason = 'Incidents : il faut une duree de panne minimale positive, et une maximale au moins egale.'
     else if (any(strapping <= 0.0_dp)) then
@@ -121,7 +126,7 @@ contains
     end do
     print '(a)', '],'
     print '(a)', '"breakdownPercent":'//num(breakdown_percent)//',"breakdownMin":'//num(breakdown_min) &
-      //',"breakdownMax":'//num(breakdown_max)//'}'
+      //',"breakdownMax":'//num(breakdown_max)//',"dropPercent":'//num(drop_percent)//'}'
   end subroutine print_config
 
 end module config
