@@ -115,6 +115,9 @@ const inside = (zone, x, y) => x >= zone.x1 && x <= zone.x2 && y >= zone.y1 && y
 // Une place en halle est un berceau, un creux ou un poste. Chacune porte une bobine, ou 0.
 const emptyState = () => ({
   nextCoil: 1,
+  // La date réelle, en millisecondes, qui correspond à l'heure zéro de l'horloge. L'horloge compte des
+  // secondes de simulation ; la date affichée est ce départ plus ces secondes.
+  epoch: Date.now(),
   train: false,
   wagons: Array(WAGONS).fill(0),
   cradles: Array(CRADLES).fill(0),
@@ -178,6 +181,8 @@ function fitState() {
   if (!state.origin) state.origin = {};
   if (!state.dest) state.dest = {};
   if (state.trainFrom === undefined) state.trainFrom = null;
+  // Un état d'avant la date réelle : l'heure affichée devient celle de maintenant.
+  if (!Number.isFinite(state.epoch)) state.epoch = Date.now() - Math.round((state.clock || 0) * 1000);
   if (!Array.isArray(state.trainDest)) state.trainDest = null;
   // Un humain dans une zone qui n'existe plus, un pont hors de la halle : on les ramène.
   if (state.human === undefined || (state.human && !layout.closable[state.human.zone])) state.human = null;
@@ -885,6 +890,18 @@ const server = http.createServer(async (request, response) => {
   }
   if (route === '/api/layout') { send(response, 200, layout); return; }
   // L'horloge tourne dans la page, qui la rapporte ici. Elle ne recule jamais.
+  if (route === '/api/clock/set') {
+    // Règle la date et l'heure affichées : "epoch" est la date réelle de l'heure zéro, en millisecondes.
+    // C'est la page qui la calcule, d'après l'heure qu'elle affiche. Seul ce départ change :
+    // l'horloge, les durées et les traitements en cours ne bougent pas, et tout ce qui est
+    // déjà daté se décale d'autant.
+    const epoch = Number(url.searchParams.get('epoch'));
+    if (!url.searchParams.has('epoch') || !Number.isFinite(epoch) || Math.abs(epoch) > 8.64e15) { send(response, 400, { ok: false, reason: 'Date illisible.' }); return; }
+    state.epoch = Math.round(epoch);
+    save();
+    send(response, 200, { ok: true, state });
+    return;
+  }
   if (route === '/api/clock') {
     const t = Number(url.searchParams.get('t'));
     if (Number.isFinite(t) && t > state.clock && !busy) { state.clock = t; save(); }
