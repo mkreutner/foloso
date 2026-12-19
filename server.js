@@ -143,6 +143,7 @@ const emptyState = () => ({
   // "en cours" ou "terminé" se lit en comparant "end" à l'horloge.
   log: [],
   job: null,            // le travail du pont en cours : voir startJob
+  breakdown: null,      // la panne du pont en cours : null, ou { start, end, cause }
   manual: null,         // la prise manuelle du pont : null, ou { hook } où hook est la bobine au crochet
   // Le sort d'une bobine après une anomalie : absent, ou 'blocked' (en attente de décision),
   // 'scrap' (rebut), 'second' (déclassée).
@@ -385,6 +386,7 @@ function travel(post) {
 async function startJob(name, extra = []) {
   if (state.job) return { ok: false, reason: 'Le pont travaille déjà. Attends la fin, ou clique "Arrêter".', state };
   if (state.manual) return { ok: false, reason: 'Le pont est en prise manuelle. Quitte-la d\'abord.', state };
+  if (state.breakdown) return { ok: false, reason: 'Le pont est en panne. Attends la remise en marche.', state };
   writeFortranState();
   const plan = await fortran([name, FORTRAN_FILE, ...extra]);
   if (!plan.ok) return { ...plan, state };
@@ -405,6 +407,11 @@ function endJob(reason) {
 async function step() {
   const job = state.job;
   if (!job) return { ok: true, done: true, state };
+  // Une panne en cours : le pont ne fait rien avant la remise en marche.
+  if (state.breakdown) {
+    if (state.clock < state.breakdown.end - 0.5) { save(); return { ok: true, wait: true, breakdown: true, until: state.breakdown.end, rank: job.done, total: job.done + job.queue.length, state }; }
+    repair();
+  }
   // Le mouvement précédent est fini : l'horloge est au moins à son heure de fin.
   if (job.moving) { state.clock = Math.max(state.clock, job.moving.end); job.moving = null; }
   for (;;) {
@@ -445,7 +452,11 @@ async function step() {
     apply([move], job.label);
     job.queue.shift();
     job.done += 1;
-    job.moving = { coil: move.coil || 0, fromKind: move.fromKind || '', from: move.from || 0, end: move.start + move.time };
+    job.moving = { coil: move.coil || 0, fromKind: move.fromKind || '', from: move.from || 0, toKind: move.toKind || '', to: move.to || 0, end: move.start + move.time };
+    // Le hasard : ce mouvement sera peut-être coupé par une panne, à un instant tiré au sort.
+    // La page la déclenche quand son horloge y arrive.
+    const chances = await fortran(['config']);
+    if (chances.ok && Math.random() * 100 < chances.breakdownPercent) move.incident = { kind: 'breakdown', at: move.start + (0.1 + 0.8 * Math.random()) * move.time };
     const replanned = Boolean(job.replanned);
     job.replanned = false;
     save();
@@ -463,6 +474,65 @@ function stopJob() {
   if (!job.moving) return endJob('Opération arrêtée.');
   save();
   return { ok: true, state };
+}
+
+// --- Les incidents du pont ------------------------------------------------------
+// Une panne électrique fige le pont là où il est, charge suspendue. L'horloge et les traitements
+// continuent. Elle a une durée prévue, qu'on peut raccourcir ou prolonger comme un traitement.
+//   state.breakdown = { start, end, cause }     cause : manual (le bouton), random (le hasard), collision
+const CAUSES = { manual: 'déclenchée à la main', random: 'au hasard', collision: 'après un choc' };
+// Une ligne d'historique qui parle du pont, sans bobine.
+const noteCrane = (operation, to) => history.push({ date: new Date().toISOString(), clock: state.clock, operation, coil: '', from: 'pont', to, seconds: '' });
+
+async function breakDown(cause) {
+  if (state.breakdown) return { ok: false, reason: 'Le pont est déjà en panne.', state };
+  if (!CAUSES[cause]) return { ok: false, reason: 'Cause inconnue.', state };
+  // La durée est tirée au sort entre le minimum et le maximum des réglages, lus par le Fortran.
+  const settings = await fortran(['config']);
+  const low = settings.ok ? settings.breakdownMin : 120, high = settings.ok ? settings.breakdownMax : 600;
+  const duration = Math.round(low + Math.random() * (high - low));
+  state.breakdown = { start: state.clock, end: state.clock + duration, cause };
+  noteCrane('Panne', `arrêt prévu ${duration} s, ${CAUSES[cause]}`);
+  save();
+  return { ok: true, state };
+}
+
+// Raccourcit la panne (seconds null : elle finit tout de suite) ou la prolonge.
+function adjustBreakdown(seconds) {
+  if (!state.breakdown) return { ok: false, reason: 'Le pont n\'est pas en panne.', state };
+  if (seconds === null) { state.breakdown.end = state.clock; repair(); } else state.breakdown.end += seconds;
+  save();
+  return { ok: true, state };
+}
+
+// La page dit que l'heure de la remise en marche est arrivée.
+function breakdownOver() {
+  if (state.breakdown && state.clock >= state.breakdown.end - 0.5) repair();
+  save();
+  return { ok: true, state };
+}
+
+// Remet le pont en marche. Le mouvement qu'il faisait a pris du retard : son heure de fin recule
+// d'autant, et avec elle le traitement de la bobine qu'il allait poser sur un poste.
+function repair() {
+  const lasted = Math.max(0, state.clock - state.breakdown.start);
+  const moving = state.job && state.job.moving;
+  if (moving && state.breakdown.start < moving.end) {
+    moving.end += lasted;
+    if (moving.toKind === 'post') {
+      const treatment = state.treatments[moving.to - 1];
+      if (treatment && treatment.coil === moving.coil) {
+        treatment.start += lasted; treatment.end += lasted;
+        const line = logEntry(moving.to, moving.coil);
+        if (line) { line.start += lasted; line.end += lasted; }
+      }
+    }
+    // La ligne d'historique de ce mouvement : son heure et sa durée comptent la panne.
+    const line = [...history].reverse().find((entry) => entry.coil === moving.coil && entry.coil !== '' && entry.seconds > 0);
+    if (line && moving.coil) { line.clock += lasted; line.seconds += Math.round(lasted); }
+  }
+  noteCrane('Remise en marche', `panne de ${Math.round(lasted)} s`);
+  state.breakdown = null;
 }
 
 // --- La prise manuelle du pont -------------------------------------------------
@@ -504,6 +574,7 @@ function placeIn(url) {
 async function manualTake(place) {
   if (!state.manual) return { ok: false, reason: 'Le pont n\'est pas en prise manuelle.', state };
   if (state.manual.hook) return { ok: false, reason: 'Le pont porte déjà une bobine.', state };
+  if (state.breakdown) return { ok: false, reason: 'Le pont est en panne.', state };
   if (!place) return { ok: false, reason: 'Cette place n\'existe pas.', state };
   writeFortranState();
   const verdict = await fortran(['check', FORTRAN_FILE, place.kind, String(place.index)]);
@@ -516,6 +587,7 @@ async function manualTake(place) {
 async function manualPut(place) {
   const hook = state.manual && state.manual.hook;
   if (!hook) return { ok: false, reason: 'Le pont ne porte pas de bobine.', state };
+  if (state.breakdown) return { ok: false, reason: 'Le pont est en panne.', state };
   if (!place) return { ok: false, reason: 'Cette place n\'existe pas.', state };
   // Reposée là où elle était : rien ne change.
   if (place.kind === hook.fromKind && place.index === hook.from) {
@@ -668,7 +740,7 @@ async function judge(coil, decision, type) {
 // Le Fortran est seul juge : il lit le fichier et dit s'il est bon. Le serveur ne fait qu'écrire.
 
 // Le texte d'un fichier de réglages (une "namelist" Fortran) à partir de trois listes de nombres.
-function configText(strapping, packing, factors) {
+function configText(strapping, packing, factors, incidents) {
   const list = (values) => values.map((value) => String(Number(value))).join(', ');
   return [
     '! FoLoSo - réglages des traitements. Écrit par la page de paramétrage.',
@@ -682,6 +754,15 @@ function configText(strapping, packing, factors) {
     `  post_factor = ${list(factors)}`,
     '/',
     '',
+    '! Les incidents du pont.',
+    '&incidents',
+    '  ! La chance, en pour cent, qu\'un mouvement du pont soit coupé par une panne électrique. 0 : jamais.',
+    `  breakdown_percent = ${Number(incidents.breakdownPercent)}`,
+    '  ! La durée d\'une panne est tirée au sort entre ces deux valeurs, en secondes.',
+    `  breakdown_min = ${Number(incidents.breakdownMin)}`,
+    `  breakdown_max = ${Number(incidents.breakdownMax)}`,
+    '/',
+    '',
   ].join('\n');
 }
 
@@ -693,13 +774,20 @@ function numberList(text, count) {
 
 // Enregistre de nouveaux réglages. Ils sont d'abord écrits à côté et soumis au Fortran :
 // le fichier en cours n'est remplacé que s'il les accepte.
+// Enregistre les réglages. L'adresse donne les traitements, ou les incidents, ou les deux :
+// ce qu'elle ne donne pas est repris du fichier en cours. Le Fortran contrôle avant qu'on remplace.
 async function saveConfig(url) {
-  const strapping = numberList(url.searchParams.get('strapping'), 3);
-  const packing = numberList(url.searchParams.get('packing'), 3);
-  const factors = numberList(url.searchParams.get('factors'), POSTS);
-  if (!strapping || !packing || !factors) return { ok: false, reason: 'Il faut des nombres dans toutes les cases.' };
+  const current = await fortran(['config']);
+  if (!current.ok) return current;
+  const has = (name) => url.searchParams.has(name);
+  const strapping = has('strapping') ? numberList(url.searchParams.get('strapping'), 3) : current.strapping;
+  const packing = has('packing') ? numberList(url.searchParams.get('packing'), 3) : current.packing;
+  const factors = has('factors') ? numberList(url.searchParams.get('factors'), POSTS) : current.postFactor;
+  const one = (name, kept) => (has(name) ? (url.searchParams.get(name).trim() === '' ? NaN : Number(url.searchParams.get(name))) : kept);
+  const incidents = { breakdownPercent: one('breakdownPercent', current.breakdownPercent), breakdownMin: one('breakdownMin', current.breakdownMin), breakdownMax: one('breakdownMax', current.breakdownMax) };
+  if (!strapping || !packing || !factors || Object.values(incidents).some((value) => !Number.isFinite(value))) return { ok: false, reason: 'Il faut des nombres dans toutes les cases.' };
   const candidate = CONFIG_FILE + '.essai';
-  fs.writeFileSync(candidate, configText(strapping, packing, factors));
+  fs.writeFileSync(candidate, configText(strapping, packing, factors, incidents));
   const verdict = await fortran(['config'], candidate);
   if (verdict.ok) fs.renameSync(candidate, CONFIG_FILE); else fs.rmSync(candidate, { force: true });
   return verdict;
@@ -939,14 +1027,14 @@ const server = http.createServer(async (request, response) => {
   // Les routes qui changent l'état : une seule à la fois.
   const guarded = ['/api/train', '/api/unload', '/api/load', '/api/prepare', '/api/park', '/api/move', '/api/reset', '/api/human/enter', '/api/human/leave',
     '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge', '/api/hall/reload', '/api/hall/default',
-    '/api/job/step', '/api/job/stop', '/api/manual/on', '/api/manual/off', '/api/manual/at', '/api/manual/take', '/api/manual/put', '/api/train/empty', '/api/train/leave', '/api/train/dest', '/api/truck/arrive', '/api/truck/load', '/api/truck/leave', '/api/partners/reload', '/api/partners/default'];
+    '/api/job/step', '/api/job/stop', '/api/incident', '/api/breakdown/finish', '/api/breakdown/extend', '/api/breakdown/over', '/api/manual/on', '/api/manual/off', '/api/manual/at', '/api/manual/take', '/api/manual/put', '/api/train/empty', '/api/train/leave', '/api/train/dest', '/api/truck/arrive', '/api/truck/load', '/api/truck/leave', '/api/partners/reload', '/api/partners/default'];
   if (guarded.includes(route)) {
     if (busy) { send(response, 409, { ok: false, reason: 'Un calcul est deja en cours.' }); return; }
     busy = true;
     try {
       // Pendant un travail du pont, seuls passent : le pas suivant, l'arrêt, le pilotage des traitements,
       // le jugement d'une bobine, et l'humain quand le pont ne bouge pas.
-      const always = ['/api/job/step', '/api/job/stop', '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge'];
+      const always = ['/api/job/step', '/api/job/stop', '/api/incident', '/api/breakdown/finish', '/api/breakdown/extend', '/api/breakdown/over', '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge'];
       const still = ['/api/human/enter', '/api/human/leave'];
       if (state.job && !always.includes(route) && !(still.includes(route) && !state.job.moving)) {
         send(response, 200, { ok: false, reason: state.job.moving ? 'Le pont est en mouvement. Attends qu\'il s\'arrête.' : 'Le pont travaille. Attends la fin, ou clique "Arrêter".', state });
@@ -960,6 +1048,17 @@ const server = http.createServer(async (request, response) => {
         else if (route === '/api/manual/take') send(response, 200, await manualTake(placeIn(url)));
         else if (route === '/api/manual/put') send(response, 200, await manualPut(placeIn(url)));
         else { save(); send(response, 200, { ok: true }); }
+      } else if (route === '/api/incident') {
+        // Un incident du pont. "kind" : breakdown (panne électrique). "cause" : manual ou random.
+        const kind = url.searchParams.get('kind'), cause = url.searchParams.get('cause') || 'manual';
+        if (kind === 'breakdown') send(response, 200, await breakDown(cause === 'random' ? 'random' : 'manual'));
+        else send(response, 400, { ok: false, reason: 'Incident inconnu.' });
+      } else if (route === '/api/breakdown/finish') {
+        send(response, 200, adjustBreakdown(null));
+      } else if (route === '/api/breakdown/extend') {
+        send(response, 200, adjustBreakdown(60));
+      } else if (route === '/api/breakdown/over') {
+        send(response, 200, breakdownOver());
       } else if (route === '/api/job/step') {
         send(response, 200, await step());
       } else if (route === '/api/job/stop') {

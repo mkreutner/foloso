@@ -12,3 +12,12 @@
   ! Un coefficient absent vaut 1. Un coefficient en trop, pour un poste que la halle n'a pas, est ignoré.
   post_factor = 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
 /
+
+! Les incidents du pont. Sans cette rubrique, il n'y a pas d'incident au hasard.
+&incidents
+  ! La chance, en pour cent, qu'un mouvement du pont soit coupé par une panne électrique. 0 : jamais.
+  breakdown_percent = 0.0
+  ! La durée d'une panne est tirée au sort entre ces deux valeurs, en secondes.
+  breakdown_min = 120.0
+  breakdown_max = 600.0
+/

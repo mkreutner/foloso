@@ -87,6 +87,21 @@ Si le nombre de places change, la halle repart vide.</p>
 <h2>Le fichier</h2>
 <pre id="textehalle" style="background:#111;border:1px solid #555;padding:10px;max-width:900px;box-sizing:border-box;overflow:auto;color:#cfcfcf"></pre>
 
+<h2 style="font-size:17px;border-top:1px solid #555;padding-top:14px;margin-top:26px">Les incidents du pont</h2>
+<p id="messageincidents" style="font-weight:bold;color:#fff">Chargement...</p>
+<p>Une panne électrique peut couper un mouvement du pont. Le bouton "Incident" de la halle en déclenche une quand tu veux ;
+ici tu règles le hasard, et la durée d'une panne. À 0 pour cent, il n'y a jamais de panne au hasard.</p>
+<table>
+  <tbody>
+    <tr><th>Chance de panne par mouvement du pont, en pour cent</th><td><input id="pannechance" inputmode="decimal" size="6"></td></tr>
+    <tr><th>Durée minimale d'une panne, en secondes</th><td><input id="pannemin" inputmode="decimal" size="6"></td></tr>
+    <tr><th>Durée maximale d'une panne, en secondes</th><td><input id="pannemax" inputmode="decimal" size="6"></td></tr>
+  </tbody>
+</table>
+<div class="barre" style="margin-top:10px">
+  <button class="action" id="enregistrerincidents">Enregistrer les incidents</button>
+</div>
+
 <h2 style="font-size:17px;border-top:1px solid #555;padding-top:14px;margin-top:26px">Les partenaires</h2>
 <p id="messagepartenaires">Chargement...</p>
 <p>Les fournisseurs, les clients, les autres sites et l'aciérie sont décrits dans le fichier <code id="fichierpartenaires">data/partenaires.nml</code>.
@@ -114,7 +129,16 @@ const nombre = (champ) => Number(String(champ.value).replace(',', '.'));
 const champ = (id, valeur) => `<input id="${id}" value="${valeur}" inputmode="decimal">`;
 
 // Remplit les deux tableaux d'après les réglages lus par le Fortran.
+// Les incidents : trois nombres, dans la rubrique "incidents" du fichier des traitements.
+function montrerIncidents(reglages) {
+  el('pannechance').value = reglages.breakdownPercent;
+  el('pannemin').value = reglages.breakdownMin;
+  el('pannemax').value = reglages.breakdownMax;
+}
+
 function montrer(reglages) {
+  montrerIncidents(reglages);
+  el('messageincidents').textContent = 'Réglages en cours.';
   el('durees').innerHTML = TRAITEMENTS.map(([cle, nom]) =>
     `<tr><td>${nom}</td>${reglages[cle].map((v, n) => `<td>${champ(`${cle}${n}`, v)}</td>`).join('')}</tr>`).join('');
   // Seuls les postes qui traitent ont un coefficient utile : cerclage et emballage.
@@ -165,6 +189,15 @@ el('enregistrer').addEventListener('click', async () => {
 el('recharger').addEventListener('click', () => charger('/api/config', 'Réglages relus dans le fichier.'));
 el('defaut').addEventListener('click', () => {
   if (confirm('Revenir aux valeurs par défaut ?')) charger('/api/config/default', 'Valeurs par défaut remises.');
+});
+
+el('enregistrerincidents').addEventListener('click', async () => {
+  // La virgule française est acceptée. Une case vide ou du texte est refusé par le serveur.
+  const lu = (id) => encodeURIComponent(el(id).value.trim().replace(',', '.'));
+  const reponse = await lire(`/api/config/save?breakdownPercent=${lu('pannechance')}&breakdownMin=${lu('pannemin')}&breakdownMax=${lu('pannemax')}`);
+  if (!reponse.ok) { el('messageincidents').textContent = 'Refusé : ' + reponse.reason; return; }
+  montrerIncidents(reponse);
+  el('messageincidents').textContent = 'Enregistré. Les nouveaux réglages valent dès le prochain mouvement du pont.';
 });
 
 // --- Les partenaires ----------------------------------------------------------

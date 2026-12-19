@@ -32,6 +32,13 @@ module config
   ! Un fichier écrit pour une halle qui avait plus de postes reste ainsi lisible.
   real(dp), public, protected :: post_factor(max_posts) = 1.0_dp
 
+  ! Les incidents du pont, dans la rubrique "incidents" du même fichier. Sans elle : pas d'incident au hasard.
+  ! "breakdown_percent" : la chance, en pour cent, qu'un mouvement du pont soit coupé par une panne électrique.
+  ! "breakdown_min" et "breakdown_max" : la durée d'une panne est tirée au sort entre les deux, en secondes.
+  ! Le tirage au sort est fait par le serveur ; le Fortran lit, contrôle et rend ces réglages.
+  real(dp), public, protected :: breakdown_percent = 0.0_dp
+  real(dp), public, protected :: breakdown_min = 120.0_dp, breakdown_max = 600.0_dp
+
 contains
 
   ! Lit le fichier de réglages. "reason" est vide si tout va bien, sinon il dit ce qui cloche.
@@ -40,6 +47,7 @@ contains
     character(1024) :: file, message
     integer :: unit, status, length
     namelist /treatments/ strapping, packing, post_factor
+    namelist /incidents/ breakdown_percent, breakdown_min, breakdown_max
 
     reason = ''
     call get_environment_variable('FOLOSO_CONFIG', file, length, status)
@@ -49,6 +57,9 @@ contains
     strapping = 0.0_dp
     packing = 0.0_dp
     post_factor = 1.0_dp
+    breakdown_percent = 0.0_dp
+    breakdown_min = 120.0_dp
+    breakdown_max = 600.0_dp
 
     open (newunit=unit, file=trim(file), status='old', action='read', iostat=status)
     if (status /= 0) then
@@ -56,9 +67,21 @@ contains
       return
     end if
     read (unit, nml=treatments, iostat=status, iomsg=message)
-    close (unit)
     if (status /= 0) then
       reason = 'Fichier de reglages illisible : '//clean(trim(message))
+      close (unit)
+      return
+    end if
+    ! La rubrique des incidents peut manquer : "is_iostat_end" dit qu'on a atteint la fin du fichier sans la trouver.
+    rewind (unit)
+    read (unit, nml=incidents, iostat=status, iomsg=message)
+    close (unit)
+    if (status /= 0 .and. .not. is_iostat_end(status)) then
+      reason = 'Reglages, rubrique incidents illisible : '//clean(trim(message))
+    else if (breakdown_percent < 0.0_dp .or. breakdown_percent > 100.0_dp) then
+      reason = 'Incidents : la chance de panne va de 0 a 100 pour cent.'
+    else if (breakdown_min <= 0.0_dp .or. breakdown_max < breakdown_min) then
+      reason = 'Incidents : il faut une duree de panne minimale positive, et une maximale au moins egale.'
     else if (any(strapping <= 0.0_dp)) then
       reason = 'Reglages : il faut trois durees de cerclage, toutes positives.'
     else if (any(packing <= 0.0_dp)) then
@@ -96,7 +119,9 @@ contains
     do n = 1, post_count
       print '(a)', num(post_factor(n))//merge(',', ' ', n < post_count)
     end do
-    print '(a)', ']}'
+    print '(a)', '],'
+    print '(a)', '"breakdownPercent":'//num(breakdown_percent)//',"breakdownMin":'//num(breakdown_min) &
+      //',"breakdownMax":'//num(breakdown_max)//'}'
   end subroutine print_config
 
 end module config
