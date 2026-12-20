@@ -40,6 +40,10 @@ module config
   ! "drop_percent" : la chance, en pour cent, que le pont lâche la bobine qu'il porte pendant un mouvement.
   real(dp), public, protected :: drop_percent = 0.0_dp
   real(dp), public, protected :: breakdown_min = 120.0_dp, breakdown_max = 600.0_dp
+  ! Après une collision, le pont est réparé au garage. La durée est tirée au sort entre un minimum et un maximum :
+  ! en heures pour une collision légère ("light"), en jours pour une collision grave ("heavy").
+  real(dp), public, protected :: light_repair_min = 2.0_dp, light_repair_max = 12.0_dp
+  real(dp), public, protected :: heavy_repair_min = 2.0_dp, heavy_repair_max = 4.0_dp
 
 contains
 
@@ -49,7 +53,8 @@ contains
     character(1024) :: file, message
     integer :: unit, status, length
     namelist /treatments/ strapping, packing, post_factor
-    namelist /incidents/ breakdown_percent, breakdown_min, breakdown_max, drop_percent
+    namelist /incidents/ breakdown_percent, breakdown_min, breakdown_max, drop_percent, &
+                         light_repair_min, light_repair_max, heavy_repair_min, heavy_repair_max
 
     reason = ''
     call get_environment_variable('FOLOSO_CONFIG', file, length, status)
@@ -63,6 +68,10 @@ contains
     drop_percent = 0.0_dp
     breakdown_min = 120.0_dp
     breakdown_max = 600.0_dp
+    light_repair_min = 2.0_dp
+    light_repair_max = 12.0_dp
+    heavy_repair_min = 2.0_dp
+    heavy_repair_max = 4.0_dp
 
     open (newunit=unit, file=trim(file), status='old', action='read', iostat=status)
     if (status /= 0) then
@@ -87,6 +96,10 @@ contains
       reason = 'Incidents : la chance de chute va de 0 a 100 pour cent.'
     else if (breakdown_min <= 0.0_dp .or. breakdown_max < breakdown_min) then
       reason = 'Incidents : il faut une duree de panne minimale positive, et une maximale au moins egale.'
+    else if (light_repair_min <= 0.0_dp .or. light_repair_max < light_repair_min) then
+      reason = 'Incidents : il faut une duree de reparation legere minimale positive, et une maximale au moins egale.'
+    else if (heavy_repair_min <= 0.0_dp .or. heavy_repair_max < heavy_repair_min) then
+      reason = 'Incidents : il faut une duree de reparation grave minimale positive, et une maximale au moins egale.'
     else if (any(strapping <= 0.0_dp)) then
       reason = 'Reglages : il faut trois durees de cerclage, toutes positives.'
     else if (any(packing <= 0.0_dp)) then
@@ -126,7 +139,9 @@ contains
     end do
     print '(a)', '],'
     print '(a)', '"breakdownPercent":'//num(breakdown_percent)//',"breakdownMin":'//num(breakdown_min) &
-      //',"breakdownMax":'//num(breakdown_max)//',"dropPercent":'//num(drop_percent)//'}'
+      //',"breakdownMax":'//num(breakdown_max)//',"dropPercent":'//num(drop_percent)//','
+    print '(a)', '"lightRepairMin":'//num(light_repair_min)//',"lightRepairMax":'//num(light_repair_max) &
+      //',"heavyRepairMin":'//num(heavy_repair_min)//',"heavyRepairMax":'//num(heavy_repair_max)//'}'
   end subroutine print_config
 
 end module config

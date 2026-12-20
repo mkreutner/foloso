@@ -150,6 +150,7 @@ const emptyState = () => ({
   floor: [],
   floorAt: [],
   breakdown: null,      // la panne du pont en cours : null, ou { start, end, cause }
+  repair: null,         // le pont hors service après une collision : null, ou { heavy, start, duration, end } ; end null tant qu'il n'est pas au garage
   manual: null,         // la prise manuelle du pont : null, ou { hook } où hook est la bobine au crochet
   // Le sort d'une bobine après une anomalie : absent, ou 'blocked' (en attente de décision),
   // 'scrap' (rebut), 'second' (déclassée).
@@ -399,6 +400,7 @@ async function startJob(name, extra = []) {
   if (state.job) return { ok: false, reason: 'Le pont travaille déjà. Attends la fin, ou clique "Arrêter".', state };
   if (state.manual) return { ok: false, reason: 'Le pont est en prise manuelle. Quitte-la d\'abord.', state };
   if (state.breakdown) return { ok: false, reason: 'Le pont est en panne. Attends la remise en marche.', state };
+  if (state.repair) return { ok: false, reason: OUT_OF_SERVICE, state };
   sweepFloor();
   writeFortranState();
   const plan = await fortran([name, FORTRAN_FILE, ...extra]);
@@ -412,6 +414,8 @@ async function startJob(name, extra = []) {
 // Termine le travail. "reason" dit pourquoi, s'il ne s'est pas fini tout seul.
 function endJob(reason) {
   state.job = null;
+  // C'était le retour au garage après une collision : la réparation commence.
+  if (state.repair && state.repair.end === null) { startRepair(); reason = ''; }
   sweepFloor();
   save();
   return { ok: true, done: true, reason, state };
@@ -462,6 +466,8 @@ async function step() {
       job.replanned = true;
       continue;
     }
+    // Un pont remorqué va lentement : toutes les heures du trajet sont étirées.
+    if (job.slow > 1) move = slowed(move, job.slow);
     const before = JSON.parse(JSON.stringify(state));
     apply([move], job.label);
     job.queue.shift();
@@ -470,7 +476,7 @@ async function step() {
       start: move.start, picked: move.start + (move.pickTime || 0), before: move.before, end: move.start + move.time };
     // Le hasard : ce mouvement sera peut-être coupé par une panne, à un instant tiré au sort.
     // La page la déclenche quand son horloge y arrive.
-    const chances = await fortran(['config']);
+    const chances = state.repair ? { ok: false } : await fortran(['config']);
     if (chances.ok && Math.random() * 100 < chances.breakdownPercent) move.incident = { kind: 'breakdown', at: move.start + (0.1 + 0.8 * Math.random()) * move.time };
     // Ou bien le pont lâchera sa bobine, entre la prise et la pose.
     else if (chances.ok && move.coil && Math.random() * 100 < chances.dropPercent) {
@@ -554,6 +560,44 @@ function repair() {
   state.breakdown = null;
 }
 
+// Marque une bobine heurtée, par une bobine qui tombe ou par le pont. Dans le stock ou sur un poste, elle
+// attend un humain ; sur un wagon ou un camion, où l'humain ne va pas, le choc est seulement noté.
+// Rend le numéro de la bobine, ou 0 s'il n'y en a pas à cette place.
+function shock(kind, index, by) {
+  const other = placesOf(kind)[index - 1];
+  if (!other) return 0;
+  if (!['cradle', 'saddle', 'post'].includes(kind)) { note('Choc', other, placeName(kind, index), `heurtée par ${by}`); return other; }
+  if (state.flags[other] === 'scrap' || state.flags[other] === 'blocked') return other;
+  const running = kind === 'post' && state.treatments[index - 1] && state.clock < state.treatments[index - 1].end;
+  if (running) raiseAnomaly(index, 'shock');
+  else {
+    state.flags[other] = 'blocked';
+    state.cases[other] = { anomaly: 'shock', decision: null, at: state.clock };
+    note('Anomalie', other, placeName(kind, index), `choc : heurtée par ${by}`);
+  }
+  return other;
+}
+
+// La bobine "coil" tombe du pont en (x, y). Rend les bobines qu'elle heurte.
+async function fallAt(coil, x, y, cause) {
+  state.crane = { x, y };
+  writeFortranState();
+  const fall = await fortran(['fall', FORTRAN_FILE, String(sizeOf(coil)), x.toFixed(3), y.toFixed(3)]);
+  const base = fall.ok ? fall.base : 0;
+  state.floor.push(coil);
+  state.floorAt.push({ x, y, base });
+  state.flags[coil] = 'scrap';
+  state.cases[coil] = { anomaly: 'shock', decision: 'scrap', at: state.clock };
+  note('Chute', coil, 'pont', `tombée en x = ${x.toFixed(1)} m, y = ${y.toFixed(1)} m, ${CAUSES[cause]} : rebut à ramasser`);
+  const hit = [];
+  for (const touched of fall.ok ? fall.touched : []) {
+    if (placesOf(touched.kind)[touched.index - 1] === coil) continue;
+    const other = shock(touched.kind, touched.index, `la bobine ${coil}`);
+    if (other) hit.push(other);
+  }
+  return hit;
+}
+
 // Le pont lâche la bobine qu'il porte, en (x, y) : la page dit où est le crochet.
 // La bobine reste là où elle tombe : un rebut, et un obstacle, qu'il faudra ramasser.
 // Le Fortran dit sur quoi elle tombe ; les bobines heurtées attendent la décision d'un humain.
@@ -584,32 +628,7 @@ async function dropLoad(cause, url) {
     if (line) { line.to = 'tombée en route'; line.clock = state.clock; line.seconds = Math.round(state.clock - moving.start); }
     state.job = null;
   }
-  state.crane = { x, y };
-  writeFortranState();
-  const fall = await fortran(['fall', FORTRAN_FILE, String(sizeOf(coil)), x.toFixed(3), y.toFixed(3)]);
-  const base = fall.ok ? fall.base : 0;
-  state.floor.push(coil);
-  state.floorAt.push({ x, y, base });
-  state.flags[coil] = 'scrap';
-  state.cases[coil] = { anomaly: 'shock', decision: 'scrap', at: state.clock };
-  note('Chute', coil, 'pont', `tombée en x = ${x.toFixed(1)} m, y = ${y.toFixed(1)} m, ${CAUSES[cause]} : rebut à ramasser`);
-  // Les bobines heurtées. Dans le stock ou sur un poste, elles attendent un humain ; sur un wagon ou un
-  // camion, où l'humain ne va pas, le choc est seulement noté.
-  const hit = [];
-  for (const touched of fall.ok ? fall.touched : []) {
-    const other = placesOf(touched.kind)[touched.index - 1];
-    if (!other || other === coil) continue;
-    hit.push(other);
-    if (!['cradle', 'saddle', 'post'].includes(touched.kind)) { note('Choc', other, placeName(touched.kind, touched.index), `heurtée par la bobine ${coil}`); continue; }
-    if (state.flags[other] === 'scrap') continue;
-    const running = touched.kind === 'post' && state.treatments[touched.index - 1] && state.clock < state.treatments[touched.index - 1].end;
-    if (running) raiseAnomaly(touched.index, 'shock');
-    else {
-      state.flags[other] = 'blocked';
-      state.cases[other] = { anomaly: 'shock', decision: null, at: state.clock };
-      note('Anomalie', other, placeName(touched.kind, touched.index), `choc : heurtée par la bobine ${coil}`);
-    }
-  }
+  const hit = await fallAt(coil, x, y, cause);
   save();
   return { ok: true, dropped: coil, hit, state };
 }
@@ -620,6 +639,108 @@ function sweepFloor() {
   if (state.job || state.manual) return;
   state.floorAt = state.floorAt.filter((spot, n) => state.floor[n] !== 0);
   state.floor = state.floor.filter((coil) => coil !== 0);
+}
+
+// --- La collision en prise manuelle, et la réparation au garage -----------------------
+// Sécurité anti-collision coupée, le pont en manuel peut heurter une bobine, un wagon, un camion.
+// Légère : à vide et à l'allure x1. Le pont rentre seul au garage, pour quelques heures de contrôle.
+// Grave : avec une bobine au crochet, ou plus vite. La bobine tombe, le pont est remorqué, pour des jours.
+//   state.repair = { heavy, start, duration, end }     end : null tant que le pont n'est pas au garage
+const OUT_OF_SERVICE = 'Le pont est hors service après une collision. Attends sa remise en service.';
+// Un pont remorqué met quatre fois plus de temps.
+const TOWING = 4;
+const span = (seconds) => (seconds < 86400 ? `${Math.floor(seconds / 3600)} h ${String(Math.round(seconds % 3600 / 60)).padStart(2, '0')}`
+  : `${Math.floor(seconds / 86400)} j ${Math.round(seconds % 86400 / 3600)} h`);
+
+// Le même mouvement, "factor" fois plus lent.
+function slowed(move, factor) {
+  return { ...move, time: move.time * factor, pickTime: (move.pickTime || 0) * factor, wait: (move.wait || 0) * factor,
+    points: move.points.map((point) => [point[0], point[1], point[2], point[3] * factor]) };
+}
+
+// La page signale un choc : le pont est en (x, y), à l'allure "allure", et "hit" liste les places heurtées.
+async function collide(url) {
+  if (!state.manual) return { ok: false, reason: 'Une collision n\'arrive qu\'en prise manuelle.', state };
+  if (state.breakdown) return { ok: false, reason: 'Le pont est en panne.', state };
+  if (state.repair) return { ok: false, reason: OUT_OF_SERVICE, state };
+  const x = Number(url.searchParams.get('x')), y = Number(url.searchParams.get('y')), pace = Number(url.searchParams.get('allure'));
+  if (!url.searchParams.has('x') || !url.searchParams.has('y') || !(x >= 0 && x <= layout.length && y >= 0 && y <= layout.width)) {
+    return { ok: false, reason: 'Position du choc illisible.', state };
+  }
+  const hook = state.manual.hook;
+  const heavy = Boolean(hook) || pace > 1;
+  state.crane = { x, y };
+  noteCrane('Collision', `${heavy ? 'grave' : 'légère'}, en x = ${x.toFixed(1)} m, y = ${y.toFixed(1)} m, `
+    + (hook ? `bobine ${hook.coil} au crochet` : `à vide, allure x${pace > 0 ? pace : 1}`));
+  // Les bobines heurtées : la page les désigne par leur place, "sorte:numéro".
+  const hit = [];
+  const by = hook ? `la bobine ${hook.coil}, portée par le pont` : 'le pont';
+  for (const word of String(url.searchParams.get('hit') || '').split(',').slice(0, 12)) {
+    const [kind, text] = word.split(':'), index = Number(text);
+    if (!KINDS.includes(kind) || kind === 'floor' || !Number.isInteger(index) || index < 1 || index > placesOf(kind).length) continue;
+    if (hook && kind === hook.fromKind && index === hook.from) continue;      // c'est la bobine au crochet elle-même
+    const other = shock(kind, index, by);
+    if (other && !hit.includes(other)) hit.push(other);
+  }
+  // La bobine portée tombe là où est le pont.
+  let dropped = 0;
+  if (hook) {
+    dropped = hook.coil;
+    placesOf(hook.fromKind)[hook.from - 1] = 0;
+    if (hook.fromKind === 'post') state.treatments[hook.from - 1] = null;
+    state.manual.hook = null;
+    for (const other of await fallAt(dropped, x, y, 'collision')) if (!hit.includes(other)) hit.push(other);
+  }
+  state.manual = null;
+  // La durée de la réparation est tirée au sort dès maintenant ; elle ne court qu'une fois le pont au garage.
+  const settings = await fortran(['config']);
+  const unit = heavy ? 86400 : 3600;
+  const low = settings.ok ? (heavy ? settings.heavyRepairMin : settings.lightRepairMin) : 2;
+  const high = settings.ok ? (heavy ? settings.heavyRepairMax : settings.lightRepairMax) : (heavy ? 4 : 12);
+  state.repair = { heavy, start: state.clock, duration: Math.round((low + Math.random() * (high - low)) * unit), end: null };
+  // Le retour au garage : seul si le choc est léger, remorqué s'il est grave.
+  writeFortranState();
+  const plan = await fortran(['park', FORTRAN_FILE]);
+  let first;
+  if (plan.ok && plan.moves.length > 0 && plan.moves[0].time > 0) {
+    state.job = { name: 'park', label: heavy ? 'Remorquage' : 'Retour au garage', extra: [], queue: plan.moves.map(brief), first: plan.moves[0], moving: null, done: 0, replans: 0, slow: heavy ? TOWING : 1 };
+    first = await step();
+  } else {
+    // Déjà au garage, ou aucun trajet : il est réparé là où il est.
+    startRepair();
+    save();
+    first = { ok: true, done: true, state };
+  }
+  return { ...first, collision: { heavy, hit, dropped }, state };
+}
+
+// Le pont est arrivé : la réparation commence.
+function startRepair() {
+  const repair = state.repair;
+  repair.arrived = state.clock;
+  repair.end = state.clock + repair.duration;
+  noteCrane('Réparation', `au garage après une collision ${repair.heavy ? 'grave' : 'légère'}, durée prévue ${span(repair.duration)}`);
+}
+
+// Raccourcit la réparation (seconds null : elle finit tout de suite) ou la prolonge.
+function adjustRepair(seconds) {
+  const repair = state.repair;
+  if (!repair) return { ok: false, reason: 'Le pont n\'est pas en réparation.', state };
+  if (repair.end === null) return { ok: false, reason: 'Le pont n\'est pas encore au garage.', state };
+  if (seconds === null) repair.end = state.clock; else repair.end += seconds;
+  repairOver();
+  return { ok: true, state };
+}
+
+// La page dit que l'heure de la remise en service est arrivée.
+function repairOver() {
+  const repair = state.repair;
+  if (repair && repair.end !== null && state.clock >= repair.end - 0.5) {
+    noteCrane('Remise en service', `réparation de ${span(Math.max(0, state.clock - repair.arrived))}`);
+    state.repair = null;
+  }
+  save();
+  return { ok: true, state };
 }
 
 // --- La prise manuelle du pont -------------------------------------------------
@@ -638,6 +759,7 @@ function craneAt(url) {
 
 function manualOn() {
   if (state.manual) return { ok: true, state };
+  if (state.repair) return { ok: false, reason: OUT_OF_SERVICE, state };
   state.manual = { hook: null };
   save();
   return { ok: true, state };
@@ -853,6 +975,12 @@ function configText(strapping, packing, factors, incidents) {
     `  breakdown_max = ${Number(incidents.breakdownMax)}`,
     '  ! La chance, en pour cent, que le pont lâche la bobine qu\'il porte pendant un mouvement. 0 : jamais.',
     `  drop_percent = ${Number(incidents.dropPercent)}`,
+    '  ! Après une collision légère, le pont est réparé au garage : durée tirée au sort entre ces deux valeurs, en heures.',
+    `  light_repair_min = ${Number(incidents.lightRepairMin)}`,
+    `  light_repair_max = ${Number(incidents.lightRepairMax)}`,
+    '  ! Après une collision grave : durée tirée au sort entre ces deux valeurs, en jours.',
+    `  heavy_repair_min = ${Number(incidents.heavyRepairMin)}`,
+    `  heavy_repair_max = ${Number(incidents.heavyRepairMax)}`,
     '/',
     '',
   ].join('\n');
@@ -877,7 +1005,9 @@ async function saveConfig(url) {
   const factors = has('factors') ? numberList(url.searchParams.get('factors'), POSTS) : current.postFactor;
   const one = (name, kept) => (has(name) ? (url.searchParams.get(name).trim() === '' ? NaN : Number(url.searchParams.get(name))) : kept);
   const incidents = { breakdownPercent: one('breakdownPercent', current.breakdownPercent), breakdownMin: one('breakdownMin', current.breakdownMin), breakdownMax: one('breakdownMax', current.breakdownMax),
-    dropPercent: one('dropPercent', current.dropPercent) };
+    dropPercent: one('dropPercent', current.dropPercent),
+    lightRepairMin: one('lightRepairMin', current.lightRepairMin), lightRepairMax: one('lightRepairMax', current.lightRepairMax),
+    heavyRepairMin: one('heavyRepairMin', current.heavyRepairMin), heavyRepairMax: one('heavyRepairMax', current.heavyRepairMax) };
   if (!strapping || !packing || !factors || Object.values(incidents).some((value) => !Number.isFinite(value))) return { ok: false, reason: 'Il faut des nombres dans toutes les cases.' };
   const candidate = CONFIG_FILE + '.essai';
   fs.writeFileSync(candidate, configText(strapping, packing, factors, incidents));
@@ -1100,6 +1230,7 @@ const server = http.createServer(async (request, response) => {
 
   if (route === '/api/path') {
     if (state.job || state.manual) { send(response, 200, { ok: false, reason: state.manual ? 'Le pont est en prise manuelle.' : 'Le pont travaille. Attends la fin, ou clique "Arrêter".' }); return; }
+    if (state.repair) { send(response, 200, { ok: false, reason: OUT_OF_SERVICE }); return; }
     const values = ['x1', 'y1', 'x2', 'y2'].map((name) => Number(url.searchParams.get(name)));
     if (values.some((value) => !Number.isFinite(value))) { send(response, 400, { ok: false, reason: 'Il faut x1, y1, x2, y2.' }); return; }
     writeFortranState();
@@ -1120,7 +1251,7 @@ const server = http.createServer(async (request, response) => {
   // Les routes qui changent l'état : une seule à la fois.
   const guarded = ['/api/train', '/api/unload', '/api/load', '/api/prepare', '/api/clear', '/api/park', '/api/move', '/api/reset', '/api/human/enter', '/api/human/leave',
     '/api/treatment/finish', '/api/treatment/extend', '/api/treatment/anomaly', '/api/treatment/decide', '/api/coil/judge', '/api/hall/reload', '/api/hall/default',
-    '/api/job/step', '/api/job/stop', '/api/incident', '/api/breakdown/finish', '/api/breakdown/extend', '/api/breakdown/over', '/api/manual/on', '/api/manual/off', '/api/manual/at', '/api/manual/take', '/api/manual/put', '/api/train/empty', '/api/train/leave', '/api/train/dest', '/api/truck/arrive', '/api/truck/load', '/api/truck/leave', '/api/partners/reload', '/api/partners/default'];
+    '/api/job/step', '/api/job/stop', '/api/incident', '/api/breakdown/finish', '/api/breakdown/extend', '/api/breakdown/over', '/api/repair/finish', '/api/repair/extend', '/api/repair/over', '/api/manual/on', '/api/manual/off', '/api/manual/at', '/api/manual/take', '/api/manual/put', '/api/train/empty', '/api/train/leave', '/api/train/dest', '/api/truck/arrive', '/api/truck/load', '/api/truck/leave', '/api/partners/reload', '/api/partners/default'];
   if (guarded.includes(route)) {
     if (busy) { send(response, 409, { ok: false, reason: 'Un calcul est deja en cours.' }); return; }
     busy = true;
@@ -1145,7 +1276,9 @@ const server = http.createServer(async (request, response) => {
         // Un incident du pont. "kind" : breakdown (panne électrique), ou drop (chute de la charge, en x, y).
         // "cause" : manual ou random.
         const kind = url.searchParams.get('kind'), cause = url.searchParams.get('cause') || 'manual';
-        if (kind === 'breakdown') send(response, 200, await breakDown(cause === 'random' ? 'random' : 'manual'));
+        if (state.repair) send(response, 200, { ok: false, reason: OUT_OF_SERVICE, state });
+        else if (kind === 'collision') send(response, 200, await collide(url));
+        else if (kind === 'breakdown') send(response, 200, await breakDown(cause === 'random' ? 'random' : 'manual'));
         else if (kind === 'drop') send(response, 200, await dropLoad(cause === 'random' ? 'random' : 'manual', url));
         else send(response, 400, { ok: false, reason: 'Incident inconnu.' });
       } else if (route === '/api/breakdown/finish') {
@@ -1154,6 +1287,12 @@ const server = http.createServer(async (request, response) => {
         send(response, 200, adjustBreakdown(60));
       } else if (route === '/api/breakdown/over') {
         send(response, 200, breakdownOver());
+      } else if (route === '/api/repair/finish') {
+        send(response, 200, adjustRepair(null));
+      } else if (route === '/api/repair/extend') {
+        send(response, 200, adjustRepair(3600));
+      } else if (route === '/api/repair/over') {
+        send(response, 200, repairOver());
       } else if (route === '/api/job/step') {
         send(response, 200, await step());
       } else if (route === '/api/job/stop') {

@@ -22,4 +22,10 @@
   breakdown_max = 600.0
   ! La chance, en pour cent, que le pont lâche la bobine qu'il porte pendant un mouvement. 0 : jamais.
   drop_percent = 0.0
+  ! Après une collision légère, le pont est réparé au garage : durée tirée au sort entre ces deux valeurs, en heures.
+  light_repair_min = 2.0
+  light_repair_max = 12.0
+  ! Après une collision grave : durée tirée au sort entre ces deux valeurs, en jours.
+  heavy_repair_min = 2.0
+  heavy_repair_max = 4.0
 /
