@@ -27,6 +27,7 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 - **Une vraie date et une vraie heure.** L'horloge de la simulation affiche une date et une heure réelles, qu'on règle quand on veut. L'historique et le suivi sont datés de même.
 - **Panne électrique du pont.** Déclenchée par le bouton "Incident", ou au hasard selon un réglage. Le pont se fige, charge suspendue, pendant que l'horloge et les traitements continuent. La durée prévue s'affiche dans le suivi ; on peut la raccourcir ou la prolonger. À la remise en marche, le pont reprend son mouvement.
 - **Chute de la charge.** Déclenchée par le bouton "Incident" quand le pont porte une bobine, ou au hasard selon un réglage. La bobine reste au sol, là où elle tombe : c'est un rebut et un obstacle pour le pont. Le bouton "Débarrasser la bobine tombée" la porte en zone des rebuts, et rien d'autre ; on peut aussi la ramasser en prise manuelle. Tant qu'une bobine est au sol, "Préparer" est refusé. Une bobine heurtée passe en anomalie "choc" : un humain décide de son sort.
+- **Collision en prise manuelle.** Une case "Sécurité anti-collision", cochée par défaut, arrête le pont devant un obstacle. Décochée, il le heurte : les bobines touchées passent en anomalie "choc". Collision légère (à vide, allure lente) : le pont rentre seul au garage, pour quelques heures de contrôle. Collision grave (avec une bobine, ou plus vite) : la bobine tombe, le pont est remorqué, pour des jours de réparation. Le suivi permet de le remettre en service plus tôt, et les durées se règlent dans les paramètres.
 - **Pilotage d'un traitement et anomalies.** Depuis le suivi, un traitement en cours peut être terminé, prolongé, ou mis en anomalie : cerclage détendu, télescopage, spires lâches, bords abîmés, emballage endommagé. La bobine est alors bloquée jusqu'à ce qu'un humain entre dans la zone et décide : conforme, à retraiter, à reconditionner, déclassée ou rebut. Une décision n'est pas définitive : un humain présent dans une zone peut juger n'importe laquelle de ses bobines, et revoir un sort déjà fixé.
 - **Zone des rebuts.** Neuf postes, pour des bobines de toute taille. Seule une bobine au rebut y est admise, et "Préparer" commence par les y porter.
 - **Garage du pont.** Un bouton range le pont à sa place de repos, crochet en haut, là où il ne survole aucune zone.
@@ -53,7 +54,7 @@ C'est une maquette : le modèle est simple, et il grandit lot par lot.
 - Le pont qui fait autre chose pendant qu'un traitement se termine.
 - L'arrivée des trains à des heures données.
 - Plusieurs humains, dans plusieurs zones à la fois.
-- Le dernier incident du pont : la collision en prise manuelle.
+- Plusieurs ponts dans une même halle.
 - Les incidents des camions.
 - La sortie des rebuts par bande transporteuse ou convoyeur.
 - Les portes : ouvertes ou fermées, et leur pilotage.

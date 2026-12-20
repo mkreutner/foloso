@@ -94,13 +94,19 @@ Si le nombre de places change, la halle repart vide.</p>
 <h2 style="font-size:17px;border-top:1px solid #555;padding-top:14px;margin-top:26px">Les incidents du pont</h2>
 <p id="messageincidents" style="font-weight:bold;color:#fff">Chargement...</p>
 <p>Une panne électrique peut couper un mouvement du pont, et le pont peut lâcher la bobine qu'il porte. Le bouton "Incident" de la halle
-déclenche l'un ou l'autre quand tu veux ; ici tu règles le hasard, et la durée d'une panne. À 0 pour cent, il n'y a jamais d'incident au hasard.</p>
+déclenche l'un ou l'autre quand tu veux ; ici tu règles le hasard, et la durée d'une panne. À 0 pour cent, il n'y a jamais d'incident au hasard.
+Une collision n'arrive qu'en prise manuelle, sécurité anti-collision décochée : le pont part alors en réparation au garage,
+pour une durée tirée au sort entre le minimum et le maximum.</p>
 <table>
   <tbody>
     <tr><th>Chance de panne par mouvement du pont, en pour cent</th><td><input id="pannechance" inputmode="decimal" size="6"></td></tr>
     <tr><th>Durée minimale d'une panne, en secondes</th><td><input id="pannemin" inputmode="decimal" size="6"></td></tr>
     <tr><th>Durée maximale d'une panne, en secondes</th><td><input id="pannemax" inputmode="decimal" size="6"></td></tr>
     <tr><th>Chance de chute de la charge par mouvement en charge, en pour cent</th><td><input id="chutechance" inputmode="decimal" size="6"></td></tr>
+    <tr><th>Réparation après une collision légère : durée minimale, en heures</th><td><input id="legeremin" inputmode="decimal" size="6"></td></tr>
+    <tr><th>Réparation après une collision légère : durée maximale, en heures</th><td><input id="legeremax" inputmode="decimal" size="6"></td></tr>
+    <tr><th>Réparation après une collision grave : durée minimale, en jours</th><td><input id="gravemin" inputmode="decimal" size="6"></td></tr>
+    <tr><th>Réparation après une collision grave : durée maximale, en jours</th><td><input id="gravemax" inputmode="decimal" size="6"></td></tr>
   </tbody>
 </table>
 <div class="barre" style="margin-top:10px">
@@ -141,6 +147,8 @@ function montrerIncidents(reglages) {
   el('pannemin').value = reglages.breakdownMin;
   el('pannemax').value = reglages.breakdownMax;
   el('chutechance').value = reglages.dropPercent;
+  el('legeremin').value = reglages.lightRepairMin; el('legeremax').value = reglages.lightRepairMax;
+  el('gravemin').value = reglages.heavyRepairMin; el('gravemax').value = reglages.heavyRepairMax;
 }
 
 function montrer(reglages) {
@@ -201,7 +209,8 @@ el('defaut').addEventListener('click', () => {
 el('enregistrerincidents').addEventListener('click', async () => {
   // La virgule française est acceptée. Une case vide ou du texte est refusé par le serveur.
   const lu = (id) => encodeURIComponent(el(id).value.trim().replace(',', '.'));
-  const reponse = await lire(`/api/config/save?breakdownPercent=${lu('pannechance')}&breakdownMin=${lu('pannemin')}&breakdownMax=${lu('pannemax')}&dropPercent=${lu('chutechance')}`);
+  const reponse = await lire(`/api/config/save?breakdownPercent=${lu('pannechance')}&breakdownMin=${lu('pannemin')}&breakdownMax=${lu('pannemax')}&dropPercent=${lu('chutechance')}`
+    + `&lightRepairMin=${lu('legeremin')}&lightRepairMax=${lu('legeremax')}&heavyRepairMin=${lu('gravemin')}&heavyRepairMax=${lu('gravemax')}`);
   if (!reponse.ok) { el('messageincidents').textContent = 'Refusé : ' + reponse.reason; return; }
   montrerIncidents(reponse);
   el('messageincidents').textContent = 'Enregistré. Les nouveaux réglages valent dès le prochain mouvement du pont.';
